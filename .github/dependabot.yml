@@ -21,8 +21,9 @@ updates:
           - parse5
           - entities
           - esbuild
-      # wrangler on its own: when its miniflare pins a newer sharp,
-      # tests/unit/overrides.test.mjs fails until the sharp override goes.
+      # wrangler on its own: when an override in package.json forces a newer
+      # release under its miniflare and the miniflare it brings pins that
+      # release itself, tests/unit/overrides.test.mjs fails until the override goes.
       wrangler:
         patterns:
           - wrangler
