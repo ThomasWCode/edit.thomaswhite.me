@@ -18,10 +18,10 @@
     "test": "npm run lint && npm run test:unit && npm run test:e2e"
   },
   "devDependencies": {
-    "@playwright/test": "1.63.0",
+    "@playwright/test": "1.64.1",
     "entities": "8.1.0",
     "esbuild": "0.28.2",
-    "eslint": "10.11.0",
+    "eslint": "10.13.0",
     "parse5": "8.0.1",
     "wrangler": "4.153.0"
   }
