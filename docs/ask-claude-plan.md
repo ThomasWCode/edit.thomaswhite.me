@@ -13,6 +13,7 @@ Planned on 4 December 2026 with Tom; being built in stages (see "Status"). When 
   - **No new health line:** "AI suggestions: on" or "off" already says whether the key is set, and both features use the same key.
   - **The price table** is in `src/claude-params.js`, with the request builder, not in `src/config.js`.
   - **The proxy's refusals** have the API's own error shape, so the SDK turns them into its typed errors.
+  - **The conversation loop** (stop reasons, Stop, the 40-turn limit, replaying a fallback's turn) moves from stage 2 to stage 3, beside the tools it runs; stage 2 ends at one request and its cost.
 
 ## What Tom asked for
 
