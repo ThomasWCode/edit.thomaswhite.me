@@ -70,15 +70,14 @@ Tom decided on 27 September to leave both tidy-ups the setup suggested: the App'
 2. In this repository: `npx wrangler secret put GITHUB_CLIENT_SECRET` and paste it at the prompt (this redeploys the Worker by itself).
 3. Check `https://site-editor-auth.thomaswhite.workers.dev/` says "Client secret: set", sign in once, then delete the old secret on GitHub.
 
-### AI suggestions (Groq)
+### AI suggestions (Claude)
 
-**Suggest with AI** in the Save and Publish dialogs uses a key from Tom's Groq account (free tier), held by the Worker as the secret `GROQ_API_KEY`. How it works and what is sent: [`how-it-works.md`](how-it-works.md), "AI suggestions".
+**Suggest with AI** in the Save and Publish dialogs uses Claude Sonnet 5.5 with Tom's Anthropic key, held by the Worker as the secret `CLAUDE_HOMEPAGE_API_KEY` (Ask Claude uses the same key). How it works and what is sent: [`how-it-works.md`](how-it-works.md), "AI suggestions". Groq was used until 4 December 2026. Its key, `GROQ_API_KEY`, stays in the Worker until the Claude version is deployed and a real suggestion has worked; then it is deleted (`npx wrangler secret delete GROQ_API_KEY`), with Tom's go-ahead.
 
-- **Set or rotate the key:** in this repository, `npx wrangler secret put GROQ_API_KEY` and paste the key at the prompt (this redeploys the Worker). A session can pipe it from Tom's `GROQ_API_KEY` user environment variable without printing it. Then `https://site-editor-auth.thomaswhite.workers.dev/` should say "AI suggestions: on (openai/gpt-oss-120b)". After a rotation, delete the old key in the Groq console.
-- **Groq's Data Controls:** turn on **Zero Data Retention** in the Data Controls settings of the Groq console. Groq keeps no inference data by default, but without this it may log requests for up to 30 days when investigating abuse or reliability.
-- **Change the model:** `GROQ_MODEL` in `wrangler.toml` (a production model with strict JSON output: `openai/gpt-oss-120b` or `openai/gpt-oss-20b`), then `npx wrangler deploy`.
-- **Turn it off:** `npx wrangler secret delete GROQ_API_KEY`. The button then says the Worker has no Groq key, and the generated messages carry on as before.
-- The `GROQ_API_KEY` user environment variable is only a copy: keep it for `npm run worker:dev`, or remove it once the Worker holds the key.
+- **Set or rotate the key:** in this repository, `npx wrangler secret put CLAUDE_HOMEPAGE_API_KEY` and paste the key at the prompt (this redeploys the Worker). A session pipes it from Tom's `CLAUDE_HOMEPAGE_API_KEY` user environment variable without printing it. Then `https://site-editor-auth.thomaswhite.workers.dev/` should say "AI suggestions: on (claude-sonnet-5-5)". After a rotation, delete the old key in the Anthropic Console.
+- **Change the model:** `DESCRIBE_MODEL` in `wrangler.toml` (any current Claude model with structured outputs), then `npx wrangler deploy`.
+- **Turn it off:** `npx wrangler secret delete CLAUDE_HOMEPAGE_API_KEY`. The button then says the Worker has no Claude key, and the generated messages carry on as before. That also turns off Ask Claude.
+- The user environment variable is only a copy: keep it for `npm run worker:dev` and for rotating.
 
 ### Cutting off a device
 
@@ -86,7 +85,7 @@ GitHub → Settings → Applications → Authorized GitHub Apps → Homepage Sit
 
 ### Changing the Worker
 
-`npm run worker:dev` runs it at `http://127.0.0.1:8787` (put `GITHUB_CLIENT_SECRET=…`, and `GROQ_API_KEY=…` for the AI suggestions, in the git-ignored `.dev.vars` first) and `http://127.0.0.1:4174/?worker=local` signs in through it. `npx wrangler deploy` publishes it; there is one deploy per change and no staging copy (`preview_urls = false`, because versioned hostnames would not match the App's callback URL). `npx wrangler tail` streams its logs during a sign-in.
+`npm run worker:dev` runs it at `http://127.0.0.1:8787` (put `GITHUB_CLIENT_SECRET=…`, and `CLAUDE_HOMEPAGE_API_KEY=…` for the AI suggestions and Ask Claude, in the git-ignored `.dev.vars` first) and `http://127.0.0.1:4174/?worker=local` signs in through it. `npx wrangler deploy` publishes it; there is one deploy per change and no staging copy (`preview_urls = false`, because versioned hostnames would not match the App's callback URL). `npx wrangler tail` streams its logs during a sign-in.
 
 ### Working on the editor locally
 

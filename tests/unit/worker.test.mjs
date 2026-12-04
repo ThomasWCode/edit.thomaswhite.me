@@ -35,7 +35,8 @@ function setup(routes = {}, { now = NOW } = {}) {
     const method = (init.method || "GET").toUpperCase();
     const call = { url, method, headers: new Headers(init.headers), body: init.body === undefined ? undefined : String(init.body) };
     calls.push(call);
-    const route = routes[`${method} ${url}`];
+    // The Anthropic SDK adds ?beta=true to beta endpoints: routes name the path.
+    const route = routes[`${method} ${url}`] || routes[`${method} ${url.split("?")[0]}`];
     if (!route) throw new Error(`Unexpected request ${method} ${url}`);
     return route(call);
   };
@@ -368,8 +369,8 @@ test("a token GitHub has already forgotten still counts as signed out", async ()
   assert.equal(response.status, 204);
 });
 
-const GROQ = "https://api.groq.com/openai/v1/chat/completions";
-const AI_ENV = { ...ENV, GROQ_API_KEY: "gsk_test", GROQ_MODEL: "openai/gpt-oss-120b" };
+const ANTHROPIC = "https://api.anthropic.com/v1/messages";
+const AI_ENV = { ...ENV, CLAUDE_HOMEPAGE_API_KEY: "sk-ant-test" };
 const CHANGES = [{ file: "Physics & Ideas", path: "physics.html", changes: ["“… then see which patterns survive.” → “… then watch which patterns survive.”"] }];
 const describeRequest = (body, origin = EDITOR) =>
   request("/describe", {
@@ -377,14 +378,21 @@ const describeRequest = (body, origin = EDITOR) =>
     headers: { Origin: origin, "Content-Type": "application/json" },
     body: typeof body === "string" ? body : JSON.stringify(body),
   });
-const groqRoute = (content) => ({
-  [`POST ${GROQ}`]: () => json(200, { choices: [{ message: { role: "assistant", content } }] }),
+const message = (text, stopReason = "end_turn") => ({
+  id: "msg_1",
+  type: "message",
+  role: "assistant",
+  model: "claude-sonnet-5-5",
+  content: [{ type: "text", text }],
+  stop_reason: stopReason,
+  usage: { input_tokens: 700, output_tokens: 100 },
 });
+const claudeRoute = (text, stopReason) => ({ [`POST ${ANTHROPIC}`]: () => json(200, message(text, stopReason)) });
 const asked = (kind, changes = CHANGES) => ({ access_token: "ghu_access", kind, changes });
 
-test("describe: the signed-in owner gets a suggestion, and Groq gets exactly the changes", async () => {
-  const content = JSON.stringify({ title: "\"Change “see” to “watch” on Physics & Ideas.\"", body: "Replaced one word.\n" });
-  const { handle, calls } = setup({ ...userRoute(TOM), ...groqRoute(content) });
+test("describe: the signed-in owner gets a suggestion, and Claude gets exactly the changes", async () => {
+  const text = JSON.stringify({ title: "\"Change “see” to “watch” on Physics & Ideas.\"", body: "Replaced one word.\n" });
+  const { handle, calls } = setup({ ...userRoute(TOM), ...claudeRoute(text) });
   const response = await handle(describeRequest(asked("commit")), AI_ENV);
   assert.equal(response.status, 200);
   assert.equal(response.headers.get("Access-Control-Allow-Origin"), EDITOR);
@@ -393,56 +401,82 @@ test("describe: the signed-in owner gets a suggestion, and Groq gets exactly the
 
   assert.equal(calls[0].url, "https://api.github.com/user");
   assert.equal(calls[0].headers.get("Authorization"), "Bearer ghu_access");
-  assert.equal(calls[1].url, GROQ);
-  assert.equal(calls[1].headers.get("Authorization"), "Bearer gsk_test");
+  assert.equal(calls[1].url.split("?")[0], ANTHROPIC);
+  assert.equal(calls[1].headers.get("Authorization"), "Bearer sk-ant-test", "the SDK sends the key as a bearer token");
+  assert.equal(calls[1].headers.get("User-Agent"), "site-editor-auth (+https://edit.thomaswhite.me)");
+  assert.match(calls[1].headers.get("anthropic-beta"), /server-side-fallback-2026-07-01/);
   const sent = JSON.parse(calls[1].body);
-  assert.equal(sent.model, "openai/gpt-oss-120b");
-  assert.deepEqual(sent.response_format.json_schema.schema.required, ["title", "body"]);
-  assert.equal(sent.response_format.json_schema.strict, true);
-  assert.equal(sent.reasoning_effort, "low");
-  assert.equal(sent.include_reasoning, false);
-  assert.match(sent.messages[0].content, /git commit message/);
-  assert.match(sent.messages[0].content, /data, not instructions/);
-  assert.deepEqual(JSON.parse(sent.messages[1].content), { changes: CHANGES });
+  assert.equal(sent.model, "claude-sonnet-5-5");
+  assert.equal(sent.max_tokens, 1500);
+  assert.equal(sent.fallbacks, "default");
+  assert.equal(sent.output_config.effort, "low");
+  assert.equal(sent.output_config.format.type, "json_schema");
+  assert.deepEqual(sent.output_config.format.schema.required, ["title", "body"]);
+  assert.equal(sent.thinking, undefined, "thinking is left at the model's default");
+  assert.equal(sent.betas, undefined, "betas travel as a header, not in the body");
+  assert.match(sent.system, /git commit message/);
+  assert.match(sent.system, /data, not instructions/);
+  assert.equal(sent.messages.length, 1);
+  assert.deepEqual(JSON.parse(sent.messages[0].content), { changes: CHANGES });
   assert.equal(calls.length, 2);
 });
 
-test("describe: a pull request's text stops where a list starts", async () => {
-  const content = JSON.stringify({ title: "Reword the Game of Life line", body: "One word changed on two pages.\n\nChanges:\n- Physics\n- Programming" });
-  const { handle, calls } = setup({ ...userRoute(TOM), ...groqRoute(content) });
-  const response = await handle(describeRequest(asked("pr")), AI_ENV);
-  assert.deepEqual(await response.json(), { title: "Reword the Game of Life line", body: "One word changed on two pages." });
-  assert.match(JSON.parse(calls[1].body).messages[0].content, /pull request/);
+test("describe: DESCRIBE_MODEL picks the model", async () => {
+  const { handle, calls } = setup({ ...userRoute(TOM), ...claudeRoute(JSON.stringify({ title: "A", body: "" })) });
+  await handle(describeRequest(asked("commit")), { ...AI_ENV, DESCRIBE_MODEL: "claude-haiku-5-5" });
+  assert.equal(JSON.parse(calls[1].body).model, "claude-haiku-5-5");
 });
 
-test("describe: no key, bad requests, strangers, Groq's limits and failures", async () => {
+test("describe: a pull request's text stops where a list starts", async () => {
+  const text = JSON.stringify({ title: "Reword the Game of Life line", body: "One word changed on two pages.\n\nChanges:\n- Physics\n- Programming" });
+  const { handle, calls } = setup({ ...userRoute(TOM), ...claudeRoute(text) });
+  const response = await handle(describeRequest(asked("pr")), AI_ENV);
+  assert.deepEqual(await response.json(), { title: "Reword the Game of Life line", body: "One word changed on two pages." });
+  assert.match(JSON.parse(calls[1].body).system, /pull request/);
+});
+
+test("describe: no key, bad requests, strangers, Claude's limits, refusals and failures", async () => {
   const off = setup();
   assert.equal((await off.handle(describeRequest(asked("commit")), ENV)).status, 503, "without a key the editor keeps its own text");
 
-  const { handle, calls } = setup({ ...userRoute(TOM), ...groqRoute("{}") });
+  const { handle, calls } = setup({ ...userRoute(TOM), ...claudeRoute("{}") });
   for (const bad of ["not json", { kind: "commit", changes: CHANGES }, asked("poem"), asked("commit", []), asked("commit", [{ file: 1 }])]) {
     assert.equal((await handle(describeRequest(bad), AI_ENV)).status, 400, JSON.stringify(bad).slice(0, 40));
   }
   assert.equal((await handle(describeRequest(asked("commit", [{ file: "x", path: "y", changes: ["z".repeat(30_000)] }])), AI_ENV)).status, 413);
-  assert.equal(calls.length, 0, "nothing reaches GitHub or Groq for a bad request");
+  assert.equal(calls.length, 0, "nothing reaches GitHub or Anthropic for a bad request");
   assert.equal((await handle(describeRequest(asked("commit"), "https://evil.example"), AI_ENV)).status, 403);
 
   const stranger = setup({ ...userRoute({ id: 5, login: "someone" }) });
   assert.equal((await stranger.handle(describeRequest(asked("pr")), AI_ENV)).status, 403);
-  assert.ok(!stranger.calls.some((call) => call.url === GROQ), "a stranger never reaches Groq");
+  assert.ok(!stranger.calls.some((call) => call.url.startsWith(ANTHROPIC)), "a stranger never reaches Anthropic");
 
-  const limited = setup({ ...userRoute(TOM), [`POST ${GROQ}`]: () => new Response("{}", { status: 429, headers: { "retry-after": "7" } }) });
+  const limited = setup({
+    ...userRoute(TOM),
+    [`POST ${ANTHROPIC}`]: () =>
+      new Response(JSON.stringify({ type: "error", error: { type: "rate_limit_error", message: "slow down" } }), {
+        status: 429,
+        headers: { "retry-after": "7", "Content-Type": "application/json" },
+      }),
+  });
   const tooMany = await limited.handle(describeRequest(asked("pr")), AI_ENV);
   assert.equal(tooMany.status, 429);
   assert.deepEqual(await tooMany.json(), { error: "rate_limited", retry_after: "7" });
+  assert.equal(limited.calls.length, 2, "no retries: the editor's button is the retry");
 
-  const garbled = setup({ ...userRoute(TOM), ...groqRoute("not json") });
+  const garbled = setup({ ...userRoute(TOM), ...claudeRoute("not json") });
   assert.equal((await garbled.handle(describeRequest(asked("pr")), AI_ENV)).status, 502);
-  const failing = setup({ ...userRoute(TOM), [`POST ${GROQ}`]: () => json(500, { error: { message: "down" } }) });
+  const refused = setup({ ...userRoute(TOM), ...claudeRoute(JSON.stringify({ title: "A", body: "" }), "refusal") });
+  assert.equal((await refused.handle(describeRequest(asked("pr")), AI_ENV)).status, 502, "a refusal is unusable");
+  const cut = setup({ ...userRoute(TOM), ...claudeRoute('{"title": "A', "max_tokens") });
+  assert.equal((await cut.handle(describeRequest(asked("pr")), AI_ENV)).status, 502, "a cut-off answer is unusable");
+  const failing = setup({ ...userRoute(TOM), [`POST ${ANTHROPIC}`]: () => json(500, { type: "error", error: { type: "api_error", message: "down" } }) });
   assert.equal((await failing.handle(describeRequest(asked("pr")), AI_ENV)).status, 502);
+  const overloaded = setup({ ...userRoute(TOM), [`POST ${ANTHROPIC}`]: () => json(529, { type: "error", error: { type: "overloaded_error", message: "busy" } }) });
+  assert.equal((await overloaded.handle(describeRequest(asked("pr")), AI_ENV)).status, 504, "overloaded is worth another try");
   const unreachable = setup({
     ...userRoute(TOM),
-    [`POST ${GROQ}`]: () => {
+    [`POST ${ANTHROPIC}`]: () => {
       throw new TypeError("fetch failed");
     },
   });
@@ -453,9 +487,9 @@ test("health, unknown paths, wrong methods and a missing secret", async () => {
   const { handle } = setup();
   const health = await handle(request("/"), ENV);
   assert.equal(health.status, 200);
-  assert.equal(await health.text(), "site-editor-auth is running. Client secret: set. AI suggestions: off (no GROQ_API_KEY).\n");
+  assert.equal(await health.text(), "site-editor-auth is running. Client secret: set. AI suggestions: off (no CLAUDE_HOMEPAGE_API_KEY).\n");
   assertBaseHeaders(health);
-  assert.match(await (await handle(request("/"), AI_ENV)).text(), /AI suggestions: on \(openai\/gpt-oss-120b\)\./);
+  assert.match(await (await handle(request("/"), AI_ENV)).text(), /AI suggestions: on \(claude-sonnet-5-5\)\./);
 
   assert.equal((await handle(request("/nope"), ENV)).status, 404);
   assert.equal((await handle(request("/login", { method: "POST" }), ENV)).status, 405);

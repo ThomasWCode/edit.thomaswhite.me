@@ -10,6 +10,8 @@
 // createHandler() takes its side effects as arguments so the unit tests can run
 // the real handler in Node with a recording fake fetch (tests/unit/worker.test.mjs).
 
+import Anthropic from "@anthropic-ai/sdk";
+
 const GITHUB_AUTHORIZE_URL = "https://github.com/login/oauth/authorize";
 const GITHUB_TOKEN_URL = "https://github.com/login/oauth/access_token";
 const GITHUB_API = "https://api.github.com";
@@ -20,11 +22,15 @@ const CORS_PATHS = new Set(["/refresh", "/logout", "/describe"]);
 const USER_RETRY_DELAYS_MS = [250, 1000];
 
 // AI suggestions for commit messages and pull requests (/describe), from
-// Groq's OpenAI-compatible API. The key is the GROQ_API_KEY secret; without
-// it the route answers 503 and the editor keeps its own descriptions.
-const GROQ_URL = "https://api.groq.com/openai/v1/chat/completions";
-const DEFAULT_GROQ_MODEL = "openai/gpt-oss-120b";
-const GROQ_TIMEOUT_MS = 25_000;
+// Claude through the Anthropic SDK. The key is the CLAUDE_HOMEPAGE_API_KEY
+// secret; without it the route answers 503 and the editor keeps its own
+// descriptions.
+const ANTHROPIC_API = "https://api.anthropic.com";
+const DEFAULT_DESCRIBE_MODEL = "claude-sonnet-5-5";
+const DESCRIBE_TIMEOUT_MS = 25_000;
+const DESCRIBE_MAX_TOKENS = 1500;
+// A refusal is answered by another model inside the same call.
+const FALLBACK_BETA = "server-side-fallback-2026-07-01";
 const DESCRIBE_MAX_BYTES = 24_000;
 const BANNED_WORDS = "impressive, incredible, journey, leverage, showcase, passionate";
 const SUGGESTION_SCHEMA = {
@@ -97,8 +103,23 @@ function readConfig(env) {
     logins: new Set(logins.map((login) => login.toLowerCase())),
     loginHint: logins[0] || "",
     origins: list(env.EDITOR_ORIGINS),
-    groqKey: env.GROQ_API_KEY || "",
-    groqModel: env.GROQ_MODEL || DEFAULT_GROQ_MODEL,
+    claudeKey: env.CLAUDE_HOMEPAGE_API_KEY || "",
+    describeModel: env.DESCRIBE_MODEL || DEFAULT_DESCRIBE_MODEL,
+  };
+}
+
+// The /describe request to the Messages API (exported for the unit tests and
+// the live prompt check): the prompt as the system prompt, the changes as JSON
+// data, and the answer constrained to { title, body }.
+export function describeParams(kind, changes, model = DEFAULT_DESCRIBE_MODEL) {
+  return {
+    model,
+    max_tokens: DESCRIBE_MAX_TOKENS,
+    system: PROMPTS[kind],
+    messages: [{ role: "user", content: JSON.stringify({ changes }) }],
+    output_config: { effort: "low", format: { type: "json_schema", schema: SUGGESTION_SCHEMA } },
+    betas: [FALLBACK_BETA],
+    fallbacks: "default",
   };
 }
 
@@ -145,8 +166,6 @@ function cleanSuggestion(value, kind) {
   body = body.slice(0, 2000);
   return title ? { title, body } : null;
 }
-
-const timeoutSignal = (ms) => (typeof AbortSignal !== "undefined" && AbortSignal.timeout ? AbortSignal.timeout(ms) : undefined);
 
 function isAllowed(config, user) {
   return (
@@ -437,10 +456,10 @@ export function createHandler({ fetch, randomBytes, now, sleep = (ms) => new Pro
   }
 
   // An AI suggestion for a commit message or pull request. Only the site's
-  // owner, signed in, may spend the Groq allowance: the access token in the
+  // owner, signed in, may spend on the Claude key: the access token in the
   // body goes through the same allowlist as sign-in.
   async function describe(request, config, cors) {
-    if (!config.groqKey) return jsonResponse(503, { error: "ai_not_configured" }, cors);
+    if (!config.claudeKey) return jsonResponse(503, { error: "ai_not_configured" }, cors);
     const raw = await request.text();
     if (raw.length > DESCRIBE_MAX_BYTES) return jsonResponse(413, { error: "too_large" }, cors);
     let body = null;
@@ -458,38 +477,33 @@ export function createHandler({ fetch, randomBytes, now, sleep = (ms) => new Pro
     if (!user) return jsonResponse(502, { error: "github_unavailable" }, cors);
     if (!isAllowed(config, user)) return jsonResponse(403, { error: "not_allowed" }, cors);
 
-    let response;
+    const client = new Anthropic({
+      apiKey: config.claudeKey,
+      baseURL: ANTHROPIC_API,
+      fetch,
+      maxRetries: 0,
+      timeout: DESCRIBE_TIMEOUT_MS,
+      defaultHeaders: { "User-Agent": USER_AGENT },
+    });
+    let message;
     try {
-      response = await fetch(GROQ_URL, {
-        method: "POST",
-        headers: { Authorization: `Bearer ${config.groqKey}`, "Content-Type": "application/json", "User-Agent": USER_AGENT },
-        body: JSON.stringify({
-          model: config.groqModel,
-          messages: [
-            { role: "system", content: PROMPTS[kind] },
-            { role: "user", content: JSON.stringify({ changes }) },
-          ],
-          response_format: { type: "json_schema", json_schema: { name: "description", strict: true, schema: SUGGESTION_SCHEMA } },
-          reasoning_effort: "low",
-          include_reasoning: false,
-          temperature: 0.4,
-          max_completion_tokens: 1200,
-        }),
-        signal: timeoutSignal(GROQ_TIMEOUT_MS),
-      });
-    } catch {
-      return jsonResponse(504, { error: "ai_unavailable" }, cors);
+      message = await client.beta.messages.create(describeParams(kind, changes, config.describeModel));
+    } catch (error) {
+      if (error instanceof Anthropic.RateLimitError) {
+        return jsonResponse(429, { error: "rate_limited", retry_after: error.headers?.get?.("retry-after") ?? null }, cors);
+      }
+      // Unreachable, timed out or overloaded (529): worth another try later.
+      if (error instanceof Anthropic.APIConnectionError || error?.status === 529) return jsonResponse(504, { error: "ai_unavailable" }, cors);
+      return jsonResponse(502, { error: "ai_unavailable" }, cors);
     }
-    if (response.status === 429) {
-      return jsonResponse(429, { error: "rate_limited", retry_after: response.headers.get("retry-after") }, cors);
-    }
-    if (!response.ok) return jsonResponse(502, { error: "ai_unavailable" }, cors);
     let suggestion = null;
-    try {
-      const data = await response.json();
-      suggestion = cleanSuggestion(JSON.parse(data.choices[0].message.content), kind);
-    } catch {
-      suggestion = null;
+    if (message.stop_reason === "end_turn") {
+      try {
+        const text = message.content.find((block) => block.type === "text")?.text;
+        suggestion = cleanSuggestion(JSON.parse(text), kind);
+      } catch {
+        suggestion = null;
+      }
     }
     if (!suggestion) return jsonResponse(502, { error: "ai_unusable" }, cors);
     return jsonResponse(200, suggestion, cors);
@@ -540,7 +554,7 @@ export function createHandler({ fetch, randomBytes, now, sleep = (ms) => new Pro
 
     if (url.pathname === "/" && (method === "GET" || method === "HEAD")) {
       const secret = config.clientSecret ? "set" : "missing";
-      const ai = config.groqKey ? `on (${config.groqModel})` : "off (no GROQ_API_KEY)";
+      const ai = config.claudeKey ? `on (${config.describeModel})` : "off (no CLAUDE_HOMEPAGE_API_KEY)";
       return textResponse(200, `site-editor-auth is running. Client secret: ${secret}. AI suggestions: ${ai}.\n`);
     }
 

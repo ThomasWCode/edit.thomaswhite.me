@@ -1,12 +1,13 @@
 # edit.thomaswhite.me
 
-A private editor for `thomaswhite.me`. Open **https://edit.thomaswhite.me**, sign in with GitHub, and the site's pages appear as they look. Click any text and type; **Save** commits every changed file to an `edits` branch in one go; **Publish** refreshes the screenshot baselines if needed, opens the pull request, waits for the site's checks and merges it. Placeholders can be marked done or approved, links and alt text changed, paragraphs and list items added or removed, the Now section's month set, and the record and blog sources edited as plain text. Any change can be kept as a draft instead, saved but left out of thomaswhite.me until it is published: turn on **Drafts** in the top bar, or make a paragraph, a section or a few words a draft from the side panel. Every change is the smallest possible change to the page's source. Commit messages and the pull request's title and description are written from the changes themselves (`“see” → “watch” on Physics & Ideas and Programming`), editable before use, and **Suggest with AI** can offer wording from Groq through the sign-in Worker, never sending the private files.
+A private editor for `thomaswhite.me`. Open **https://edit.thomaswhite.me**, sign in with GitHub, and the site's pages appear as they look. Click any text and type; **Save** commits every changed file to an `edits` branch in one go; **Publish** refreshes the screenshot baselines if needed, opens the pull request, waits for the site's checks and merges it. Placeholders can be marked done or approved, links and alt text changed, paragraphs and list items added or removed, the Now section's month set, and the record and blog sources edited as plain text. Any change can be kept as a draft instead, saved but left out of thomaswhite.me until it is published: turn on **Drafts** in the top bar, or make a paragraph, a section or a few words a draft from the side panel. Every change is the smallest possible change to the page's source. Commit messages and the pull request's title and description are written from the changes themselves (`“see” → “watch” on Physics & Ideas and Programming`), editable before use, and **Suggest with AI** can offer wording from Claude Sonnet 5.5 through the sign-in Worker, never sending the private files.
 
 The editor targets the preview site (`new.thomaswhite.me`, repository `ThomasWCode/ThomasWCode.github.io-revised`) until the big content update is merged into the main site; then one line in `src/config.js` points it at `thomaswhite.me`.
 
 - How it works: [`docs/how-it-works.md`](docs/how-it-works.md)
 - Setup, live checks and upkeep: [`docs/setup.md`](docs/setup.md)
 - The approved plan and where the build departs from it: [`docs/plan.md`](docs/plan.md)
+- Ask Claude (being built; the AI suggestions already run on Claude Sonnet 5.5): [`docs/ask-claude-plan.md`](docs/ask-claude-plan.md)
 - Rules for working on this repository: [`AGENTS.md`](AGENTS.md)
 
 ## Commands

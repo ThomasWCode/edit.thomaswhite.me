@@ -6,3 +6,6 @@ playwright-report/
 *.pem
 *.key
 .claude/
+
+# Session-only helpers and private data (never committed).
+private/
