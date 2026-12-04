@@ -389,6 +389,17 @@ test("an attached image is sent to Claude, placed by it, shown in the page, revi
   expect(fake.fileAt("edits", "index.html")).toContain(figure);
   // Still shown from its bytes: the site has it only once published.
   await expect(image).toHaveAttribute("src", /^blob:/);
+
+  // Saved, its bytes are GitHub's: Claude can still look at it.
+  anthropic.script([
+    { content: [{ type: "tool_use", id: "toolu_3", name: "view_image", input: { path: "Images/square.png" } }], stop_reason: "tool_use" },
+    { content: [{ type: "text", text: "Still green." }], stop_reason: "end_turn" },
+  ]);
+  await send(page, "Look at the square again.");
+  await expect(page.locator(".claude-item--assistant .claude-text").last()).toHaveText("Still green.");
+  const looked = anthropic.requests.at(-1).body.messages.at(-1).content.find((block) => block.type === "tool_result");
+  expect(looked.is_error).toBeFalsy();
+  expect(looked.content[1].source.data).toBe(png.toString("base64"));
 });
 
 // The keys of one of the file store's object stores (src/file-store.js).
@@ -446,6 +457,142 @@ test("a placed file outlives a reload, Reject removes its bytes, and New convers
   await page.locator("#confirm-dialog .dialog-actions .button--primary").click();
   await expect.poll(() => anthropic.requests.filter((request) => request.method === "DELETE").map((request) => request.path)).toEqual(["/claude/v1/files/file_fake1"]);
   await expect.poll(() => fileStoreKeys(page, "uploads")).toEqual([]);
+});
+
+// A square PNG of `size` pixels, drawn by the browser.
+const squarePng = async (page, size) =>
+  Buffer.from(
+    (
+      await page.evaluate((size) => {
+        const canvas = document.createElement("canvas");
+        Object.assign(canvas, { width: size, height: size });
+        return canvas.toDataURL("image/png");
+      }, size)
+    ).split(",")[1],
+    "base64",
+  );
+
+test("two tabs sharing a conversation keep each upload's own original, so Claude places the file it saw", async ({ page, context }) => {
+  const fake = await createFake();
+  const said = (text) => ({ content: [{ type: "text", text }], stop_reason: "end_turn" });
+  const first = createFakeAnthropic({
+    turns: [said("Got it."), { content: [{ type: "tool_use", id: "toolu_1", name: "place_upload", input: { upload: "u1", path: "Images/first.png" } }], stop_reason: "tool_use" }, said("Placed it.")],
+  });
+  const second = createFakeAnthropic({ turns: [said("Got it too.")] });
+  await openEditor(page, fake, { beforeLoad: (page) => routeClaude(page, first) });
+  const other = await context.newPage();
+  await openEditor(other, fake, { beforeLoad: (page) => routeClaude(page, second) });
+
+  // Each tab names its upload u1: the conversation each holds has none yet.
+  await page.locator("#claude-button").click();
+  await page.locator(".claude-picker").setInputFiles({ name: "first.png", mimeType: "image/png", buffer: await squarePng(page, 20) });
+  await send(page, "Keep this one.");
+  await expect(page.locator(".claude-item--assistant .claude-text").last()).toHaveText("Got it.");
+  await other.locator("#claude-button").click();
+  await other.locator(".claude-picker").setInputFiles({ name: "second.png", mimeType: "image/png", buffer: await squarePng(other, 30) });
+  await send(other, "And this one.");
+  await expect(other.locator(".claude-item--assistant .claude-text").last()).toHaveText("Got it too.");
+  await expect(other.locator(".claude-upload")).toHaveText(["u1: second.png"]);
+
+  // The first tab's u1 is still its own 20-pixel square.
+  await send(page, "Place it as Images/first.png.");
+  await expect(page.locator(".claude-item--assistant .claude-text").last()).toHaveText("Placed it.");
+  await page.locator("#other-list .file-link").click();
+  await expect.poll(() => page.locator("#binary-view .binary-media").evaluate((element) => element.naturalWidth)).toBe(20);
+  expect(await fileStoreKeys(page, "uploads")).toHaveLength(2);
+});
+
+test("a placed file whose bytes weren't kept over a reload can be discarded, and stays gone", async ({ page }) => {
+  const fake = await createFake();
+  const path = "Images/lost.png";
+  const { owner, repo } = activeTarget();
+  const key = `siteEditor.working.v1:${owner}/${repo}:${path}`;
+  // Its record, without its bytes (IndexedDB refused them, then a reload).
+  const record = JSON.stringify({ loadedSha: null, original: "", working: "", log: [], isNew: true, binary: { mediaType: "image/png", size: 100, width: 2, height: 2, location: false } });
+  await openEditor(page, fake, {
+    beforeLoad: (page) =>
+      page.addInitScript(([key, record]) => {
+        if (globalThis.sessionStorage.getItem("test.seeded")) return;
+        globalThis.sessionStorage.setItem(key, record);
+        globalThis.sessionStorage.setItem("test.seeded", "1");
+      }, [key, record]),
+  });
+  await page.locator("#other-list .file-link").click();
+  await expect(page.locator("#discard-button")).toBeEnabled();
+  await page.locator("#discard-button").click();
+  await page.locator("#confirm-dialog .dialog-actions button", { hasText: "Discard changes" }).click();
+  await expect(page.locator("#other-list .file-link")).toHaveCount(0);
+  expect(await page.evaluate((key) => globalThis.sessionStorage.getItem(key), key)).toBeNull();
+  await page.reload();
+  await expect(frame(page).locator("h1")).toHaveText("Hi, I’m Tom.");
+  await expect(page.locator("#other-list .file-link")).toHaveCount(0);
+});
+
+// How many uploads the stored conversation names.
+const storedUploads = (page) =>
+  page.evaluate(
+    () =>
+      new Promise((resolve) => {
+        const request = globalThis.indexedDB.open("siteEditor.claude", 1);
+        request.onsuccess = () => {
+          const all = request.result.transaction("conversations").objectStore("conversations").getAll();
+          all.onsuccess = () => resolve(all.result.reduce((count, conversation) => count + conversation.uploads.length, 0));
+        };
+      }),
+  );
+
+// Moves every upload of the stored conversation `ms` into the past.
+const ageUploads = (page, ms) =>
+  page.evaluate(
+    (ms) =>
+      new Promise((resolve) => {
+        const request = globalThis.indexedDB.open("siteEditor.claude", 1);
+        request.onsuccess = () => {
+          const transaction = request.result.transaction("conversations", "readwrite");
+          const cursor = transaction.objectStore("conversations").openCursor();
+          cursor.onsuccess = () => {
+            if (!cursor.result) return;
+            const conversation = cursor.result.value;
+            for (const upload of conversation.uploads) upload.sentAt -= ms;
+            cursor.result.update(conversation);
+            cursor.result.continue();
+          };
+          transaction.oncomplete = () => resolve();
+        };
+      }),
+    ms,
+  );
+
+test("a conversation with only an attached text file stays open past a week; one with an image closes", async ({ page }) => {
+  const fake = await createFake();
+  const said = (text) => ({ content: [{ type: "text", text }], stop_reason: "end_turn" });
+  const anthropic = createFakeAnthropic({ turns: [said("Read it."), said("Seen it.")] });
+  await openEditor(page, fake, { beforeLoad: (page) => routeClaude(page, anthropic) });
+  const week = 7 * 24 * 60 * 60 * 1000;
+  const sendButton = page.locator(".claude-actions button", { hasText: "Send" });
+
+  await page.locator("#claude-button").click();
+  await page.locator(".claude-picker").setInputFiles({ name: "notes.txt", mimeType: "text/plain", buffer: Buffer.from("Some notes.\n") });
+  await send(page, "Read my notes.");
+  await expect(page.locator(".claude-item--assistant .claude-text").last()).toHaveText("Read it.");
+  // The text is in the message itself: nothing of it expires.
+  await expect.poll(() => storedUploads(page)).toBe(1);
+  await ageUploads(page, week);
+  await page.reload();
+  await expect(page.locator(".claude-upload").first()).toBeVisible();
+  await expect(page.locator(".claude-closed")).toBeHidden();
+  await expect(sendButton).toBeEnabled();
+
+  // An image goes through the Files API, which keeps it a week.
+  await page.locator(".claude-picker").setInputFiles({ name: "square.png", mimeType: "image/png", buffer: await squarePng(page, 20) });
+  await send(page, "And this.");
+  await expect(page.locator(".claude-item--assistant .claude-text").last()).toHaveText("Seen it.");
+  await expect.poll(() => storedUploads(page)).toBe(2);
+  await ageUploads(page, week);
+  await page.reload();
+  await expect(page.locator(".claude-upload").first()).toBeVisible();
+  await expect(page.locator(".claude-closed")).toBeVisible();
+  await expect(sendButton).toBeDisabled();
 });
 
 // A file's blob held back until `release()`, so a test can act while it loads.

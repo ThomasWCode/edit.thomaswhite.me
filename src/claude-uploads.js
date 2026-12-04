@@ -104,7 +104,8 @@ export function frameTimes(duration) {
 
 // Whether EXIF data in the file holds a GPS position: the site keeps
 // originals as they are, so such a photo would publish where it was taken.
-// Reads JPEG APP1, PNG eXIf and WebP EXIF; anything unreadable is "no".
+// Reads JPEG APP1, PNG eXIf and WebP EXIF, wherever in the file they are;
+// anything unreadable is "no".
 export function hasLocation(bytes) {
   const tiff = exifStart(bytes);
   return tiff === null ? false : tiffHasGps(bytes, tiff);
@@ -127,8 +128,9 @@ function exifStart(bytes) {
     let offset = 8;
     while (offset + 8 <= bytes.length) {
       const length = ((bytes[offset] << 24) >>> 0) + (bytes[offset + 1] << 16) + (bytes[offset + 2] << 8) + bytes[offset + 3];
+      // eXIf may follow the image data, so the walk goes on past IDAT.
       if (startsWith(bytes, ascii("eXIf"), offset + 4)) return offset + 8;
-      if (startsWith(bytes, ascii("IDAT"), offset + 4)) return null;
+      if (startsWith(bytes, ascii("IEND"), offset + 4)) return null;
       offset += 12 + length;
     }
     return null;
@@ -146,6 +148,31 @@ function exifStart(bytes) {
     return null;
   }
   return null;
+}
+
+// Whether an MP4 or QuickTime video's moov box (the whole box, header
+// included) holds a position: a ©xyz box in a udta (Android's camera, and
+// QuickTime), or Apple's location key in a metadata box. A phone video's
+// original, placed, would publish where it was filmed. Unreadable is "no".
+export function videoHasLocation(moov) {
+  const key = ascii("com.apple.quicktime.location.ISO6709");
+  for (let offset = 0; offset + key.length <= moov.length; offset += 1) if (startsWith(moov, key, offset)) return true;
+  return boxesHoldXyz(moov, 0, moov.length);
+}
+
+const BOX_CONTAINERS = new Set(["moov", "trak", "udta"]);
+
+function boxesHoldXyz(bytes, start, end) {
+  let offset = start;
+  while (offset + 8 <= end) {
+    const size = ((bytes[offset] << 24) >>> 0) + (bytes[offset + 1] << 16) + (bytes[offset + 2] << 8) + bytes[offset + 3] || end - offset;
+    if (size < 8 || offset + size > end) return false;
+    const type = String.fromCharCode(...bytes.subarray(offset + 4, offset + 8));
+    if (type === "©xyz") return true;
+    if (BOX_CONTAINERS.has(type) && boxesHoldXyz(bytes, offset + 8, offset + size)) return true;
+    offset += size;
+  }
+  return false;
 }
 
 // IFD0's GPSInfo tag (0x8825) pointing at a GPS IFD with at least one entry.

@@ -37,9 +37,16 @@ const CONTINUABLE = new Set(["max_tokens", "turn_limit"]);
 // read, not continued (every later request would fail).
 const UPLOAD_EXPIRY_SECONDS = 7 * 24 * 60 * 60;
 const CLOSE_AFTER_MS = 6 * 24 * 60 * 60 * 1000;
+// An original no conversation names (its tab lost the conversation to another
+// tab's write, say) goes after a day: an upload under way is newer than that.
+const ORPHAN_AFTER_MS = 24 * 60 * 60 * 1000;
 const ACCEPT = "image/png,image/jpeg,image/gif,image/webp,video/mp4,video/quicktime,video/webm,application/pdf,.txt,.md,.csv,.html,.htm,.json";
 
 const modelLabel = (id) => modelInfo(id)?.label ?? id;
+// Where an upload's original is kept: its own key, unique across tabs (ids
+// repeat when two tabs share a conversation); a conversation stored before
+// keys has only its id.
+const uploadKey = (upload) => upload.key ?? upload.id;
 
 function emptyConversation() {
   return { version: 2, system: null, messages: [], items: [], dollars: 0, unpriced: 0, lastStop: null, uploads: [] };
@@ -102,7 +109,7 @@ export function createClaudePanel({ root, target, workspace, getClient, store, s
     upload: (id) => conversation.uploads.find((upload) => upload.id === id) ?? null,
     async placeUpload(id, path) {
       const upload = conversation.uploads.find((item) => item.id === id);
-      const kept = files && (await files.uploads.get(id));
+      const kept = upload && files && (await files.uploads.get(uploadKey(upload)));
       if (!upload || !kept) throw new Error(`Upload ${id}'s file isn't kept in this browser any more.`);
       const { mediaType, size, width = null, height = null, location = false } = upload;
       await workspace.placeBinary(path, { blob: kept.blob, mediaType, size, width, height, location });
@@ -203,10 +210,23 @@ export function createClaudePanel({ root, target, workspace, getClient, store, s
     const stored = asConversation(await store.load().catch(() => null));
     if (stored) conversation = stored;
     renderAll();
+    sweepUploads().catch(() => {});
   })();
 
-  // Closed once its first upload is six days old (see CLOSE_AFTER_MS).
-  const isClosed = () => conversation.uploads.some((upload) => now() - upload.sentAt > CLOSE_AFTER_MS);
+  // Originals the stored conversation doesn't name, a day old.
+  async function sweepUploads() {
+    if (!files) return;
+    const named = new Set(conversation.uploads.map(uploadKey));
+    for (const key of await files.uploads.keys()) {
+      if (named.has(key)) continue;
+      const kept = await files.uploads.get(key);
+      if (kept && now() - (kept.at ?? 0) > ORPHAN_AFTER_MS) await files.uploads.remove(key);
+    }
+  }
+
+  // Closed once its first upload sent to the Files API is six days old (see
+  // CLOSE_AFTER_MS); a text file is in the message itself, and never expires.
+  const isClosed = () => conversation.uploads.some((upload) => upload.fileIds.length && now() - upload.sentAt > CLOSE_AFTER_MS);
 
   // ---- Showing the conversation -------------------------------------------------
 
@@ -396,6 +416,7 @@ export function createClaudePanel({ root, target, workspace, getClient, store, s
     }
     const client = await getClient();
     const sentIds = [];
+    const keys = [];
     try {
       const uploads = [];
       for (const [index, { meta, sends, text, file }] of prepared.entries()) {
@@ -406,13 +427,16 @@ export function createClaudePanel({ root, target, workspace, getClient, store, s
           fileIds.push(sent.id);
         }
         const id = `u${conversation.uploads.length + index + 1}`;
-        uploads.push({ id, ...meta, fileIds, sentAt: now(), ...(text === null ? {} : { text }) });
+        const key = crypto.randomUUID();
+        uploads.push({ id, key, ...meta, fileIds, sentAt: now(), ...(text === null ? {} : { text }) });
         // The original, for place_upload; kept for this tab only if refused.
-        await files.uploads.put(id, { blob: file });
+        keys.push(key);
+        await files.uploads.put(key, { blob: file });
       }
       return uploads;
     } catch (error) {
       for (const id of sentIds) client.files.delete(id).catch(() => {});
+      for (const key of keys) files.uploads.remove(key).catch(() => {});
       throw error;
     }
   }
@@ -585,7 +609,7 @@ export function createClaudePanel({ root, target, workspace, getClient, store, s
     }
     for (const upload of uploads) {
       for (const id of upload.fileIds) await client?.files.delete(id).catch(() => {});
-      await files?.uploads.remove(upload.id);
+      await files?.uploads.remove(uploadKey(upload));
     }
   }
 

@@ -153,6 +153,10 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
 
   const current = () => (currentPath ? entries.get(currentPath) : null);
   const isDirty = (entry) => entry.status === "ready" && (entry.isNew || entry.working !== entry.original);
+  // A new file that couldn't be restored (a placed file whose bytes weren't
+  // kept over a reload): nothing to save, but Discard clears it.
+  const isStranded = (entry) => entry.isNew && entry.status === "error";
+  const canDiscard = (entry) => isDirty(entry) || isStranded(entry);
   const dirtyEntries = () => [...entries.values()].filter(isDirty);
   const pageEntries = () => [...entries.values()].filter((entry) => entry.kind === "page" && entry.status !== "gone");
 
@@ -568,7 +572,7 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
   async function discardPage() {
     preview.finishEditing();
     const entry = current();
-    if (!entry || !isDirty(entry)) return;
+    if (!entry || !canDiscard(entry)) return;
     const confirmed = await confirmAction($("confirm-dialog"), {
       title: "Discard this page's changes?",
       message: `Every unsaved change to ${entry.label} goes back to how it is on GitHub.`,
@@ -924,6 +928,8 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
     if (entry.status === "error") {
       stageMessage(describeError(entry.error, target), "error");
       renderPanel();
+      // Discard, for a new file that couldn't be restored.
+      renderTopbar();
       return;
     }
     stageMessage("");
@@ -1007,11 +1013,14 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
 
   async function claudeReadImage(path) {
     const entry = entries.get(path);
+    // A placed file's own bytes until it is saved; then GitHub's.
     if (entry && entry.kind === "binary") {
       const kept = await binaryOf(entry);
-      if (!kept) throw new Error(`${path}'s bytes weren't kept.`);
-      const bytes = new Uint8Array(await kept.blob.arrayBuffer());
-      return { mediaType: entry.binary.mediaType, data: bytesToBase64(bytes), bytes: bytes.length };
+      if (kept) {
+        const bytes = new Uint8Array(await kept.blob.arrayBuffer());
+        return { mediaType: entry.binary.mediaType, data: bytesToBase64(bytes), bytes: bytes.length };
+      }
+      if (entry.isNew) throw new Error(`${path}'s bytes weren't kept.`);
     }
     const sha = flow.state.files.get(path);
     if (!sha) throw new Error(`${path} isn't on GitHub yet.`);
@@ -1084,7 +1093,7 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
       { class: "binary-preview" },
       await binaryMedia(entry),
       h("p", { class: "small" }, `${entry.path}: ${binarySummary(entry)}. A new file, saved as these exact bytes.`),
-      location ? h("p", { class: "notice notice--warning" }, "This photo holds GPS location data: saved as it is, the site would publish where it was taken. Remove the location before saving (strip it locally and upload again).") : null,
+      location ? h("p", { class: "notice notice--warning" }, "This file holds GPS location data: saved as it is, the site would publish where it was taken or filmed. Remove the location before saving (strip it locally and upload again).") : null,
     );
   }
 
@@ -1304,7 +1313,7 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
             : checkPage(entry.model, entry.originalModel, context)
           : entry.kind === "binary"
             ? entry.binary.location
-              ? [{ level: "warn", code: "location", message: "This photo holds GPS location data: saved, the site would publish where it was taken.", key: null, line: null }]
+              ? [{ level: "warn", code: "location", message: "This file holds GPS location data: saved, the site would publish where it was taken.", key: null, line: null }]
               : []
             : entry.working.trim()
               ? []
@@ -1990,7 +1999,7 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
     publish.disabled = count > 0 || waiting.length > 0 || state.busy || claudeBusy || (!state.pr && state.aheadBy === 0 && state.phase !== "published");
     const entry = current();
     $("undo-button").disabled = !entry || !entry.undo.length || claudeBusy;
-    $("discard-button").disabled = !entry || !isDirty(entry) || claudeBusy;
+    $("discard-button").disabled = !entry || !canDiscard(entry) || claudeBusy;
 
     let status;
     if (state.busy) status = state.notice || "Working on GitHub…";
@@ -2127,7 +2136,7 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
         label: entry.kind === "page" ? "new page" : "new file",
         note: entry.kind === "page" ? `A new page: it must start with the site's front matter and be listed in ${PAGE_MANIFEST}.` : "A new file.",
       });
-      if (entry.binary?.location) flags.push({ label: "location", note: "This photo holds GPS location data: saved, the site would publish where it was taken." });
+      if (entry.binary?.location) flags.push({ label: "location", note: "This file holds GPS location data: saved, the site would publish where it was taken." });
     } else if (entry.kind === "page" && entry.model && entry.originalModel) {
       const codes = new Set(checkPage(entry.model, entry.originalModel, checkContext()).map((finding) => finding.code));
       if (codes.has("outside-main")) flags.push({ label: "outside main", note: "Claude changed the page outside its main content: the header, the footer or <head>." });

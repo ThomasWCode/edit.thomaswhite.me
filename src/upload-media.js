@@ -4,14 +4,44 @@
 // (a <video> seeked to each time, drawn on a canvas). Covered by
 // tests/e2e/ask-claude.spec.mjs.
 
-import { classifyUpload, FRAME_LONG_EDGE, fitWithin, frameTimes, hasLocation, IMAGE_LONG_EDGE, MAX_TEXT_BYTES } from "./claude-uploads.js";
+import { classifyUpload, FRAME_LONG_EDGE, fitWithin, frameTimes, hasLocation, IMAGE_LONG_EDGE, MAX_TEXT_BYTES, videoHasLocation } from "./claude-uploads.js";
 
-// Enough of a file for its signature and its EXIF block.
+// Enough of a file for its signature.
 const HEAD_BYTES = 256 * 1024;
+// A phone video's moov box is a few hundred kilobytes a minute; a larger one
+// isn't read for a location.
+const MAX_MOOV_BYTES = 16 * 1024 * 1024;
 const VIDEO_TIMEOUT_MS = 15_000;
 
-async function bytesOf(file, length = file.size) {
-  return new Uint8Array(await file.slice(0, length).arrayBuffer());
+async function bytesOf(file, length = file.size, start = 0) {
+  return new Uint8Array(await file.slice(start, start + length).arrayBuffer());
+}
+
+// An MP4 or QuickTime video's moov box, found by its top-level boxes' headers
+// alone (a phone often writes it after the media data); null if it can't be.
+async function moovOf(file) {
+  let offset = 0;
+  while (offset + 8 <= file.size) {
+    const head = await bytesOf(file, 16, offset);
+    const view = new DataView(head.buffer);
+    let size = view.getUint32(0);
+    if (size === 1 && head.length >= 16) size = view.getUint32(8) * 2 ** 32 + view.getUint32(12);
+    else if (size === 0) size = file.size - offset;
+    if (size < 8) return null;
+    if (String.fromCharCode(...head.subarray(4, 8)) === "moov") return size > MAX_MOOV_BYTES ? null : bytesOf(file, size, offset);
+    offset += size;
+  }
+  return null;
+}
+
+// Whether a photo or an MP4 or QuickTime video holds a GPS position
+// (claude-uploads.js reads it). A photo is read whole: a WebP's EXIF, or a
+// PNG's eXIf, can follow its image data.
+export async function locationOf(file, kind) {
+  if (kind.kind === "image") return hasLocation(await bytesOf(file));
+  if (kind.mediaType !== "video/mp4" && kind.mediaType !== "video/quicktime") return false;
+  const moov = await moovOf(file).catch(() => null);
+  return moov ? videoHasLocation(moov) : false;
 }
 
 function canvasBlob(source, width, height, type, quality) {
@@ -40,7 +70,7 @@ export async function prepareUpload(file, kind) {
   }
   if (kind.kind === "pdf") return { meta, sends: [{ blob: file, name: file.name }], text: null };
   if (kind.kind === "image") {
-    meta.location = hasLocation(await bytesOf(file, HEAD_BYTES));
+    meta.location = await locationOf(file, kind);
     // createImageBitmap turns the picture as its EXIF orientation says.
     const bitmap = await createImageBitmap(file).catch(() => {
       throw new Error(`The browser couldn't read ${file.name} as an image.`);
@@ -54,6 +84,7 @@ export async function prepareUpload(file, kind) {
     bitmap.close();
     return { meta, sends: [{ blob, name: `${file.name}.${type === "image/jpeg" ? "jpg" : "png"}` }], text: null };
   }
+  meta.location = await locationOf(file, kind);
   return { meta, ...(await videoFrames(file, meta)), text: null };
 }
 

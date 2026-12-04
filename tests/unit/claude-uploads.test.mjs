@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
+import { File } from "node:buffer";
 import { test } from "node:test";
-import { classifyUpload, fitWithin, frameTimes, hasLocation, placeRefusal, sniffType, uploadLine } from "../../src/claude-uploads.js";
+import { classifyUpload, fitWithin, frameTimes, hasLocation, placeRefusal, sniffType, uploadLine, videoHasLocation } from "../../src/claude-uploads.js";
+import { locationOf } from "../../src/upload-media.js";
 
 const bytes = (...parts) => Uint8Array.from(parts.flatMap((part) => (typeof part === "string" ? Array.from(part, (c) => c.charCodeAt(0)) : part)));
 const PNG = bytes([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], [0, 0, 0, 13], "IHDR");
@@ -59,6 +61,56 @@ test("GPS data is found in a JPEG's EXIF, and an EXIF without it is not flagged"
   const block = tiff(2);
   const png = bytes([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], [0, 0, 0, block.length], "eXIf", block, [0, 0, 0, 0]);
   assert.equal(hasLocation(png), true);
+});
+
+// Strings, arrays and byte arrays as one byte array.
+const join = (...parts) => {
+  const arrays = parts.map((part) => (part instanceof Uint8Array ? part : typeof part === "string" ? Uint8Array.from(part, (c) => c.charCodeAt(0)) : Uint8Array.from(part)));
+  const out = new Uint8Array(arrays.reduce((total, array) => total + array.length, 0));
+  let offset = 0;
+  for (const array of arrays) {
+    out.set(array, offset);
+    offset += array.length;
+  }
+  return out;
+};
+// A big-endian box (MP4/QuickTime) or a little-endian RIFF chunk (WebP).
+const box = (type, ...content) => {
+  const body = join(...content);
+  const size = body.length + 8;
+  return join([size >>> 24, (size >> 16) & 0xff, (size >> 8) & 0xff, size & 0xff], type, body);
+};
+const chunk = (type, body) => join(type, [body.length & 0xff, (body.length >> 8) & 0xff, (body.length >> 16) & 0xff, body.length >>> 24], body, body.length % 2 ? [0] : []);
+
+test("a location is found wherever the file holds it: a photo's EXIF past its image data, a video's moov after its media", async () => {
+  const image = { kind: "image", mediaType: "image/webp" };
+  const exif = chunk("EXIF", join("Exif\0\0", tiff(1)));
+  // Image data larger than the 256 KB once read, then the EXIF, as the WebP
+  // container places it.
+  const pixels = chunk("VP8L", new Uint8Array(300 * 1024));
+  const webp = (...chunks) => new File([join("RIFF", [0, 0, 0, 0], "WEBP"), ...chunks], "photo.webp");
+  assert.equal(await locationOf(webp(pixels, exif), image), true);
+  assert.equal(await locationOf(webp(pixels), image), false);
+  // A PNG's eXIf after its IDAT.
+  const block = tiff(1);
+  const png = join(PNG.slice(0, 8), [0, 0, 0, 4], "IDAT", [0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, block.length], "eXIf", block, [0, 0, 0, 0], [0, 0, 0, 0], "IEND");
+  assert.equal(await locationOf(new File([png], "photo.png"), { kind: "image", mediaType: "image/png" }), true);
+
+  // A phone's video: the moov box after a large mdat, its position in udta.
+  const quicktime = { kind: "video", mediaType: "video/quicktime" };
+  const ftyp = box("ftyp", "qt  ", [0, 0, 0, 0]);
+  const mdat = box("mdat", new Uint8Array(400 * 1024));
+  const filmed = box("moov", box("mvhd", new Uint8Array(100)), box("udta", box("©xyz", [0, 17, 0x15, 0xc7], "+12.3456-012.3456/")));
+  const unplaced = box("moov", box("mvhd", new Uint8Array(100)), box("udta", box("©swr", "Lavf")));
+  assert.equal(await locationOf(new File([ftyp, mdat, filmed], "clip.mov"), quicktime), true);
+  assert.equal(await locationOf(new File([ftyp, mdat, unplaced], "clip.mov"), quicktime), false);
+  // Apple's metadata key, in a moov's meta box.
+  const keyed = box("moov", box("meta", box("keys", [0, 0, 0, 0, 0, 0, 0, 1], box("mdta", "com.apple.quicktime.location.ISO6709"))));
+  assert.equal(await locationOf(new File([ftyp, mdat, keyed], "clip.mp4"), { kind: "video", mediaType: "video/mp4" }), true);
+  // A WebM, or a video with no moov, isn't read as holding one.
+  assert.equal(await locationOf(new File([ftyp, mdat], "clip.mp4"), { kind: "video", mediaType: "video/mp4" }), false);
+  assert.equal(await locationOf(new File([filmed], "clip.webm"), { kind: "video", mediaType: "video/webm" }), false);
+  assert.equal(videoHasLocation(filmed.slice(0, 20)), false, "a cut-off moov is not a position");
 });
 
 test("place_upload puts images and videos under Images/ and a PDF at the top level, named for what they are", () => {
