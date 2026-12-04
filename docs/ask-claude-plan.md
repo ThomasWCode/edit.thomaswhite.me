@@ -44,6 +44,12 @@ Planned on 4 December 2026 with Tom; being built in stages (see "Status"). When 
   - **The target matters:** the workflow is on the preview repository only. Before `active` switches to `"main"`, the main site repository needs it too (the risk below), or `prepare_media` fails there with the workflow missing.
   - **The fake GitHub** makes stand-in bytes and caps a video's copy at 1,280 pixels whatever its source, as it can't read the source's size; the live run settled the real sizes.
 - 4 December 2026: one of stage 8's open questions settled by reading the vendored SDK: `client.files.upload` (the stable Files API, which the panel uses) sends no `anthropic-beta` header, so the Worker's beta allowlist never refuses an upload. The rest of stage 8's checks need a live run with Tom.
+- 4 December 2026: stage 8's live checks with Tom, on the deployed editor against the preview repository (`setup.md`, the table):
+  - **A real image through Prepare media** (Haiku 5.5, $0.0028): placed, Tom agreed in the dialog, the run took 29 seconds and its copies came back for review; Reject removed them. Two fixes came of it: the wait is now a line in the conversation that stays until the run ends (the five-second toast was missed), and `place_upload` tells Claude when the editor found no GPS data, so it doesn't tell Tom to check for himself.
+  - **A phone video's GPS:** the original clip from the camera folder was flagged in Claude's tool result, in the side panel and in review, and Reject removed it. Haiku asked before placing it, unprompted; that is left as it is. A copy sent through WhatsApp holds no metadata at all, so it was rightly not flagged.
+  - **A paste from Word and from Excel** went in as text with no attachment; a screenshot pasted became an image attachment.
+  - **Not checked:** Safari (no Mac to hand), and a request near the Worker's 32 MB limit.
+  - Tom asked for a width handle on Ask Claude during the checks: pull request #26.
 
 ## What Tom asked for
 
