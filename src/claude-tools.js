@@ -19,11 +19,16 @@
 //                         recorded for Tom's review
 //   imageRoom()           how many more images the conversation can hold
 //                         (absent: no limit)
+//   prepareMedia(items)   the site's Prepare media workflow run on items from
+//                         mediaItems() once Tom agrees: { outputs: [{ path, kind,
+//                         width, height, bytes, status ("placed", "unchanged" or
+//                         "refused"), reason? }], url }; a MediaError for a refusal
 //
 // Every call gets a tool result, an error included, so Claude can recover and
 // the conversation stays valid.
 
 import { placeRefusal } from "./claude-uploads.js";
+import { MediaError, mediaItems } from "./media-flow.js";
 import { isPrivatePath } from "./describe.js";
 import { MAX_SEARCH_LINE, SearchTimeout } from "./search-lines.js";
 import { fileKind, isPublishedHtml, readOnlyReason } from "./site-files.js";
@@ -97,6 +102,34 @@ export const TOOLS = [
         },
       },
       required: ["upload", "path"],
+      additionalProperties: false,
+    },
+    eager_input_streaming: true,
+  },
+  {
+    name: "prepare_media",
+    description:
+      "Make the site's web copies of images and videos in Images/ (placed with place_upload, or already on GitHub) with the site's own Prepare media workflow on GitHub: WebP copies of an image at the widths you give, never wider than the original, and for a video an H.264 copy without sound plus WebP posters at those widths. Tom is asked first; it then takes a minute or two. The copies go in Images/optimized/ as new files waiting for his review: use the paths, widths and heights it returns in srcset, width and height.",
+    input_schema: {
+      type: "object",
+      properties: {
+        items: {
+          type: "array",
+          description: "1 to 8 files.",
+          items: {
+            type: "object",
+            properties: {
+              source: { type: "string", description: "The original's path, directly in Images/, such as Images/talk-2026.jpg." },
+              widths: { type: "array", items: { type: "integer" }, description: "1 to 8 widths in pixels, from 16 to 4096: an image's copies, or a video's posters." },
+              poster_at: { type: "number", description: "Videos only: the second the poster is taken at (0 if left out)." },
+              max_width: { type: "integer", description: "Videos only: the widest the video copy may be (its own width if left out)." },
+            },
+            required: ["source", "widths"],
+            additionalProperties: false,
+          },
+        },
+      },
+      required: ["items"],
       additionalProperties: false,
     },
     eager_input_streaming: true,
@@ -428,6 +461,27 @@ export function createToolRunner({ workspace, target, search }) {
     return `Placed upload ${upload.id} at ${path} (${size}${Math.round(upload.size / 1024)} KB).${location}`;
   }
 
+  async function prepareMedia(input, effects) {
+    let items;
+    let prepared;
+    try {
+      items = mediaItems(input.items);
+      for (const { source } of items) if (!has(source)) throw new MediaError(`There is no file ${source}: place the upload there with place_upload first.`);
+      prepared = await workspace.prepareMedia(items);
+    } catch (error) {
+      if (error instanceof MediaError) throw new ToolError(error.message);
+      throw error;
+    }
+    const lines = prepared.outputs.map(({ path, kind, width, height, bytes, status, reason }) => {
+      if (status === "placed") effects.changed.add(path);
+      const what = `${path} (${kind}, ${width}×${height}, ${Math.max(1, Math.round(bytes / 1024))} KB)`;
+      if (status === "placed") return `${what}: new, waiting for Tom's review.`;
+      if (status === "unchanged") return `${what}: already there with these bytes, so unchanged.`;
+      return `${what}: not added. ${reason}`;
+    });
+    return [`Prepare media made ${prepared.outputs.length} ${prepared.outputs.length === 1 ? "file" : "files"}:`, ...lines].join("\n");
+  }
+
   async function dispatch(block, effects) {
     const input = block.input;
     if (!input || typeof input !== "object" || Array.isArray(input)) throw new ToolError("The tool's input must be an object.");
@@ -443,6 +497,7 @@ export function createToolRunner({ workspace, target, search }) {
     if (block.name === "run_checks") return runChecks();
     if (block.name === "view_image") return viewImage(input);
     if (block.name === "place_upload") return placeUpload(input, effects);
+    if (block.name === "prepare_media") return prepareMedia(input, effects);
     throw new ToolError(`There is no tool called ${block.name}.`);
   }
 
