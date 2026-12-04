@@ -29,8 +29,9 @@ export const MODELS = [
   { id: "claude-opus-5-5", label: "Opus 5.5", fallback: true, price: { input: 4, output: 20, cacheRead: 0.2 } },
   { id: "claude-fable-5-2", label: "Fable 5.2", fallback: true, price: { input: 8, output: 40, cacheRead: 0.2 } },
 ];
-export const DEFAULT_MODEL = "claude-sonnet-5-5";
-export const DEFAULT_EFFORT = "high";
+// The plan's first choice; the panel remembers Tom's own per device.
+export const DEFAULT_MODEL = "claude-opus-5-5";
+export const DEFAULT_EFFORT = "medium";
 
 export function modelInfo(id) {
   return MODELS.find((model) => model.id === id) ?? null;
