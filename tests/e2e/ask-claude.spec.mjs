@@ -196,7 +196,7 @@ test("Claude's changes are reviewed: a page accepted and saved as Tom's edit, a 
       {
         content: [
           edit("toolu_1", { command: "str_replace", path: "index.html", old_str: LINE, new_str: "<p>Pick whatever sounds interesting.</p>" }),
-          edit("toolu_2", { command: "create", path: "talks.html", file_text: "---\nlayout: default\ntitle: Talks\n---\n<main><h1>Talks</h1></main>\n" }),
+          edit("toolu_2", { command: "create", path: "talks.html", file_text: '---\npermalink: /talks/\n---\n<main id="main-content"><h1>Talks</h1></main>\n' }),
           edit("toolu_3", { command: "str_replace", path: "docs/record.md", old_str: interests, new_str: `${interests} Chess.` }),
         ],
         stop_reason: "tool_use",
@@ -221,7 +221,7 @@ test("Claude's changes are reviewed: a page accepted and saved as Tom's edit, a 
   await row("talks.html").locator("button", { hasText: "Review" }).click();
   const dialog = page.locator("#review-dialog");
   await expect(dialog.locator(".notice--warning")).toContainText("tests/support/page-manifest.mjs");
-  await expect(dialog.locator(".hunk-row--add")).toContainText(["+ <main><h1>Talks</h1></main>"]);
+  await expect(dialog.locator(".hunk-row--add")).toContainText(['+ <main id="main-content"><h1>Talks</h1></main>']);
   await dialog.locator(".dialog-actions button", { hasText: "Reject (remove the file)" }).click();
   await expect(page.locator(".claude-review h3")).toHaveText("Claude's changes (2 files)");
   await expect(page.locator("#page-list .file-link-label", { hasText: "Talks" })).toHaveCount(0);
@@ -254,7 +254,7 @@ test("Save's checks judge the site as the commit leaves it: a link to a page sti
     turns: [
       {
         content: [
-          edit("toolu_1", { command: "create", path: "talks.html", file_text: "---\npermalink: /talks/\n---\n\n<!doctype html>\n<html><head><title>Talks</title></head><body><main><h1>Talks</h1></main></body></html>\n" }),
+          edit("toolu_1", { command: "create", path: "talks.html", file_text: "---\npermalink: /talks/\n---\n\n<!doctype html>\n<html><head><title>Talks</title></head><body><main id=\"main-content\"><h1>Talks</h1></main></body></html>\n" }),
           edit("toolu_2", { command: "str_replace", path: "index.html", old_str: LINE, new_str: '<p>Pick whatever sounds a bit interesting, or see <a href="/talks/">my talks</a>.</p>' }),
         ],
         stop_reason: "tool_use",
@@ -414,4 +414,72 @@ test("signed out mid-request, the conversation is kept up to the last tool resul
   );
   expect(messages.map((message) => message.role)).toEqual(["user", "assistant", "user"]);
   expect(messages[2].content[0]).toMatchObject({ type: "tool_result", tool_use_id: "toolu_1" });
+});
+
+test("Claude's changes made while a Save is on its way stay under review: Undo ends it only once both are undone", async ({ page }) => {
+  const fake = await createFake();
+  const change = (id, from, to) => ({ type: "tool_use", id, name: "str_replace_based_edit_tool", input: { command: "str_replace", path: "index.html", old_str: from, new_str: to } });
+  const anthropic = createFakeAnthropic({
+    turns: [
+      { content: [change("toolu_1", " Mine.</p>", " Mine. One.</p>"), change("toolu_2", " One.</p>", " One. Two.</p>")], stop_reason: "tool_use" },
+      { content: [{ type: "text", text: "Two changes." }], stop_reason: "end_turn" },
+    ],
+  });
+  await openEditor(page, fake, { beforeLoad: (page) => routeClaude(page, anthropic) });
+  // The commit's tree is held back until Claude has finished.
+  let release;
+  let held = false;
+  const gate = new Promise((resolve) => (release = resolve));
+  await page.route("https://api.github.com/repos/**/git/trees", async (route) => {
+    if (route.request().method() === "POST") {
+      held = true;
+      await gate;
+    }
+    await route.fallback();
+  });
+  await page.locator("#claude-button").click();
+  await typeAtEnd(page, frame(page).locator("p", { hasText: "Pick whatever sounds a bit interesting." }), " Mine.");
+  await page.keyboard.press("Enter");
+  await page.locator("#save-button").click();
+  await page.locator("#save-dialog .dialog-actions .button--primary").click();
+  await expect.poll(() => held).toBe(true);
+
+  await send(page, "Add two words.");
+  await expect(page.locator(".claude-item--assistant .claude-text").last()).toHaveText("Two changes.");
+  release();
+  await expect(page.locator("#status-line")).not.toHaveText("Working on GitHub…");
+  expect(fake.fileAt("edits", "index.html")).toContain("interesting. Mine.</p>");
+
+  // One Undo takes back Claude's second change; its first still waits for review.
+  await page.locator("#undo-button").click();
+  await expect(frame(page).locator("p", { hasText: "Mine. One." })).toBeVisible();
+  await expect(page.locator(".claude-review h3")).toHaveText("Claude's changes (1 file)");
+  await expect(page.locator("#save-button")).toHaveText("Save");
+  // The second takes back the first, and the review ends with nothing to save.
+  await page.locator("#undo-button").click();
+  await expect(page.locator(".claude-review")).toBeHidden();
+  await expect(frame(page).locator("p", { hasText: "interesting. Mine." })).not.toContainText("One.");
+  await expect(page.locator("#save-button")).toHaveText("Save");
+});
+
+test("a page change that would leave the page uneditable is refused, and Claude is told why", async ({ page }) => {
+  const fake = await createFake();
+  const anthropic = createFakeAnthropic({
+    turns: [
+      {
+        content: [{ type: "tool_use", id: "toolu_1", name: "str_replace_based_edit_tool", input: { command: "create", path: "talks.html", file_text: "<!doctype html>\n<html><body><main><h1>Talks</h1></main></body></html>\n" } }],
+        stop_reason: "tool_use",
+      },
+      { content: [{ type: "text", text: "I'll add the front matter." }], stop_reason: "end_turn" },
+    ],
+  });
+  await openEditor(page, fake, { beforeLoad: (page) => routeClaude(page, anthropic) });
+  await page.locator("#claude-button").click();
+  await send(page, "Add a talks page.");
+  await expect(page.locator(".claude-tool--error")).toContainText("Created talks.html: refused.");
+  await expect(page.locator(".claude-review")).toBeHidden();
+  await expect(page.locator("#page-list .file-link-label", { hasText: "Talks" })).toHaveCount(0);
+  const result = anthropic.requests[1].body.messages.at(-1).content[0];
+  expect(result).toMatchObject({ type: "tool_result", tool_use_id: "toolu_1", is_error: true });
+  expect(result.content).toContain("talks.html a page the editor can't edit: This page has no front matter");
 });

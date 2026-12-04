@@ -999,6 +999,8 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
     preview.finishEditing();
     syncMarkdown();
     let entry = entries.get(path);
+    // A file no longer on GitHub, put back if the change is refused.
+    const previous = entry;
     let created = false;
     if (!entry || entry.status === "gone") {
       const sha = flow.state.files.get(path) ?? null;
@@ -1013,6 +1015,19 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
     if (entry.kind === "page") {
       model = buildModel(entry, text);
       refuseWaitingChange(entry.model, model);
+      // A page the editor couldn't edit (no front matter, no main, an
+      // unclosed tag) is refused, unless it was one already.
+      const wasReadOnly = entry.working.trim() && entry.model ? entry.model.readOnly : null;
+      if (model.readOnly && !wasReadOnly) {
+        if (entry !== previous) {
+          if (previous) entries.set(path, previous);
+          else entries.delete(path);
+          renderFileList();
+        }
+        throw new Error(
+          `that would leave ${path} a page the editor can't edit: ${model.readOnly} Every page starts with the site's front matter (the lines "---", "permalink: /its-address/", "---") and has <main id="main-content">.`,
+        );
+      }
     }
     // `created`: Reject removes the file. `undoDepth`: undoing back to this
     // depth takes back every change Claude made, so nothing waits for review.
@@ -1432,6 +1447,11 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
           entry.log = [];
         } else {
           if (entry.kind === "page") entry.originalModel = change.model;
+          // The saved steps go from the bottom of the stack: a review Claude
+          // started during the save counts only the steps from before it left.
+          if (entry.claude && entry.claude.undoDepth > 0) {
+            entry.claude.undoDepth = entry.undo.slice(0, entry.claude.undoDepth).filter((step) => !change.undo.has(step)).length;
+          }
           entry.undo = entry.undo.filter((step) => !change.undo.has(step)).map((step) => ({ ...step, log: unsavedLog(step.log, change.log) }));
           entry.log = unsavedLog(entry.log, change.log);
         }
