@@ -1933,6 +1933,8 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
     renderClaudeReview();
     claudePanel.onOpenChange((open) => {
       $("panel").hidden = open;
+      // Ask Claude opened with the side panel folded away: it unfolds.
+      if (open && $("app").dataset.side === "collapsed") setCollapsed("side", false);
       toggle.setAttribute("aria-pressed", String(open));
       try {
         sessionStorage.setItem("siteEditor.claude.open", open ? "yes" : "no");
@@ -2095,11 +2097,15 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
 
   // ---- Collapsing the bars -----------------------------------------------------------
   // On a phone the top bars, and wherever the panel sits under the page the
-  // panel, fold away to give the page the room. Remembered for this tab only.
+  // panel, fold away to give the page the room; beside the page, the file list
+  // and the side panel (the selection panel or Ask Claude) fold away from the
+  // ends of the stage bar. Remembered for this tab only.
 
   const BAR_LABELS = {
     top: { toggle: "topbar-toggle", open: "▴", closed: "▾", openTitle: "Hide the top bars", closedTitle: "Show the top bars" },
     panel: { toggle: "panel-toggle", open: "▾ Hide panel", closed: "▴ Show panel" },
+    files: { toggle: "files-toggle", open: "‹", closed: "›", openTitle: "Hide the file list", closedTitle: "Show the file list" },
+    side: { toggle: "side-toggle", open: "›", closed: "‹", openTitle: "Hide the side panel", closedTitle: "Show the side panel" },
   };
 
   function readCollapsed(bar) {
