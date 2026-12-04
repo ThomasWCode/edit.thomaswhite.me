@@ -34,6 +34,7 @@ const browserGlobals = {
   NodeFilter: "readonly",
   performance: "readonly",
   queueMicrotask: "readonly",
+  ReadableStream: "readonly",
   requestAnimationFrame: "readonly",
   Request: "readonly",
   ResizeObserver: "readonly",

@@ -1,11 +1,19 @@
 # Plan: Ask Claude in edit.thomaswhite.me
 
-Planned on 4 December 2026 with Tom; not built yet. When it is built, `how-it-works.md` will describe the code, and this file will keep the decisions and where the build departs from them, as `plan.md` does for the editor itself.
+Planned on 4 December 2026 with Tom; being built in stages (see "Status"). When it is built, `how-it-works.md` will describe the code, and this file will keep the decisions and where the build departs from them, as `plan.md` does for the editor itself.
 
 ## Status
 
 - 4 December 2026: plan written after four clarifying questions. Tom then asked for the whole plan to be built, with the away defaults for pull requests (Codex rounds, then a Claude review, merge on green), and added decisions 7 and 8.
 - 4 December 2026: stage 0 built. `/describe` runs on Claude Sonnet 5.5 through the official SDK in the Worker, checked live (four suggestions, about 2.5 seconds and a quarter of a cent each).
+- 4 December 2026: stage 0 deployed. The health line says "AI suggestions: on (claude-sonnet-5-5)", a real suggestion through the deployed Worker took 2.4 seconds, and the Groq key was deleted with Tom's go-ahead.
+- 4 December 2026: stages 1 and 2 built: the proxy routes, the vendored SDK and its client, the request builder and the cost sum (`how-it-works.md`, "Ask Claude"). The panel comes with stages 3 to 5. Where they depart from this plan:
+  - **`anthropic-version`** is passed on from the SDK (any dated version) rather than pinned; the Worker sends `2026-10-21` only when it is missing or malformed. Pinning it would make an upgraded SDK read responses of a version it wasn't written for.
+  - **The client strips headers too:** only four, and the GitHub token, leave the browser.
+  - **No new health line:** "AI suggestions: on" or "off" already says whether the key is set, and both features use the same key.
+  - **The price table** is in `src/claude-params.js`, with the request builder, not in `src/config.js`.
+  - **The proxy's refusals** have the API's own error shape, so the SDK turns them into its typed errors.
+  - **The conversation loop** (stop reasons, Stop, the 40-turn limit, replaying a fallback's turn) moves from stage 2 to stage 3, beside the tools it runs; stage 2 ends at one request and its cost.
 
 ## What Tom asked for
 

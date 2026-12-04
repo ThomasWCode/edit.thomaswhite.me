@@ -16,6 +16,7 @@ Everything the owner does outside the code, in order, with what has been done. H
 | Client secret | `GITHUB_HOMEPAGE_CLIENT_SECRET` user environment variable, piped to `wrangler secret put GITHUB_CLIENT_SECRET` (session) | Health check says "Client secret: set"; a test exchange with a bogus code returns `bad_verification_code`, so GitHub accepts the client ID and secret. |
 | Live checks 1 to 4 | The editor, with Tom signed in (26 September) | Signed in and authorised the App. "see" → "watch" on Physics & Ideas and Programming, saved as two one-line commits (no workflow ran), published as ThomasWCode/ThomasWCode.github.io-revised#34. The baseline workflow regenerated the Programming screenshot first, and one CI run went green. Merged with a merge commit, `edits` deleted, live on new.thomaswhite.me. |
 | Live check 8 | The editor, in Tom's session (26 September) | **Suggest with AI** answered from Groq end to end; the test edit was undone, so nothing was saved or pushed. |
+| Claude key, and Suggest with AI on Claude | `CLAUDE_HOMEPAGE_API_KEY` user environment variable, piped to `wrangler secret put` (session, 4 December) | Health check says "AI suggestions: on (claude-sonnet-5-5)"; one real suggestion through the deployed Worker answered in 2.4 seconds. `GROQ_API_KEY` deleted from the Worker the same day, with Tom's go-ahead. |
 
 ### The GitHub App's settings
 
@@ -72,7 +73,7 @@ Tom decided on 27 September to leave both tidy-ups the setup suggested: the App'
 
 ### AI suggestions (Claude)
 
-**Suggest with AI** in the Save and Publish dialogs uses Claude Sonnet 5.5 with Tom's Anthropic key, held by the Worker as the secret `CLAUDE_HOMEPAGE_API_KEY` (Ask Claude uses the same key). How it works and what is sent: [`how-it-works.md`](how-it-works.md), "AI suggestions". Groq was used until 4 December 2026. Its key, `GROQ_API_KEY`, stays in the Worker until the Claude version is deployed and a real suggestion has worked; then it is deleted (`npx wrangler secret delete GROQ_API_KEY`), with Tom's go-ahead.
+**Suggest with AI** in the Save and Publish dialogs uses Claude Sonnet 5.5 with Tom's Anthropic key, held by the Worker as the secret `CLAUDE_HOMEPAGE_API_KEY` (Ask Claude uses the same key). How it works and what is sent: [`how-it-works.md`](how-it-works.md), "AI suggestions". Groq was used until 4 December 2026. Its key, `GROQ_API_KEY`, was deleted from the Worker the same day, once a real suggestion had worked on the deployed Claude version (see the table above).
 
 - **Set or rotate the key:** in this repository, `npx wrangler secret put CLAUDE_HOMEPAGE_API_KEY` and paste the key at the prompt (this redeploys the Worker). A session pipes it from Tom's `CLAUDE_HOMEPAGE_API_KEY` user environment variable without printing it. Then `https://site-editor-auth.thomaswhite.workers.dev/` should say "AI suggestions: on (claude-sonnet-5-5)". After a rotation, delete the old key in the Anthropic Console.
 - **Change the model:** `DESCRIBE_MODEL` in `wrangler.toml` (any current Claude model with structured outputs), then `npx wrangler deploy`.

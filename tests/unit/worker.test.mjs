@@ -33,7 +33,13 @@ function setup(routes = {}, { now = NOW } = {}) {
   const fetch = async (input, init = {}) => {
     const url = String(input);
     const method = (init.method || "GET").toUpperCase();
-    const call = { url, method, headers: new Headers(init.headers), body: init.body === undefined ? undefined : String(init.body) };
+    const call = {
+      url,
+      method,
+      headers: new Headers(init.headers),
+      body: init.body === undefined ? undefined : String(init.body),
+      raw: init.body,
+    };
     calls.push(call);
     // The Anthropic SDK adds ?beta=true to beta endpoints: routes name the path.
     const route = routes[`${method} ${url}`] || routes[`${method} ${url.split("?")[0]}`];
@@ -481,6 +487,165 @@ test("describe: no key, bad requests, strangers, Claude's limits, refusals and f
     },
   });
   assert.equal((await unreachable.handle(describeRequest(asked("pr")), AI_ENV)).status, 504);
+});
+
+// Ask Claude's proxy routes.
+const MESSAGES = "https://api.anthropic.com/v1/messages";
+const SSE = "event: message_start\ndata: {}\n\nevent: message_stop\ndata: {}\n\n";
+
+function claudeRequest(path, { method = "POST", body = '{"model":"claude-haiku-5-5"}', headers = {} } = {}) {
+  const base = { Origin: EDITOR, "X-GitHub-Token": "ghu_access", "Content-Type": "application/json", Accept: "application/json" };
+  const all = { ...base, ...headers };
+  if (method === "POST" && body !== undefined && !("Content-Length" in headers)) all["Content-Length"] = String(new TextEncoder().encode(body).length);
+  for (const [name, value] of Object.entries(all)) if (value === null) delete all[name];
+  return request(path, { method, headers: all, body: method === "POST" ? body : undefined });
+}
+
+const streamRoute = (status = 200, extra = {}) => ({
+  [`POST ${MESSAGES}`]: () =>
+    new Response(SSE, {
+      status,
+      headers: { "Content-Type": "text/event-stream", "request-id": "req_1", "set-cookie": "a=b", "x-internal": "1", ...extra },
+    }),
+});
+
+test("claude: the owner's message request passes through with the key added, streamed both ways", async () => {
+  const { handle, calls } = setup({ ...userRoute(TOM), ...streamRoute() });
+  const incoming = claudeRequest("/claude/v1/messages", {
+    headers: {
+      "Anthropic-Beta": "server-side-fallback-2026-07-01",
+      "Anthropic-Version": "2026-10-21",
+      Authorization: "Bearer placeholder",
+      "x-api-key": "sk-from-the-browser",
+      Cookie: "c=d",
+    },
+  });
+  const response = await handle(incoming, AI_ENV);
+  assert.equal(response.status, 200);
+  assertBaseHeaders(response);
+  assert.equal(response.headers.get("Access-Control-Allow-Origin"), EDITOR);
+  assert.equal(response.headers.get("Content-Type"), "text/event-stream");
+  assert.equal(response.headers.get("request-id"), "req_1");
+  assert.equal(response.headers.get("set-cookie"), null, "only the headers the SDK reads come back");
+  assert.equal(response.headers.get("x-internal"), null);
+  assert.match(response.headers.get("Access-Control-Expose-Headers"), /request-id/);
+  assert.match(response.headers.get("Access-Control-Expose-Headers"), /retry-after/);
+  assert.equal(await response.text(), SSE);
+
+  assert.equal(calls[0].url, "https://api.github.com/user");
+  assert.equal(calls[0].headers.get("Authorization"), "Bearer ghu_access", "the identity check uses the X-GitHub-Token header");
+  const upstream = calls[1];
+  assert.equal(upstream.url, MESSAGES);
+  assert.equal(upstream.method, "POST");
+  assert.equal(upstream.raw, incoming.body, "the body is handed on as the same stream, never read");
+  assert.deepEqual(
+    [...upstream.headers.keys()].sort(),
+    ["accept", "anthropic-beta", "anthropic-version", "content-length", "content-type", "user-agent", "x-api-key"],
+    "nothing else from the browser (its token, its placeholder key, cookies) goes to Anthropic",
+  );
+  assert.equal(upstream.headers.get("x-api-key"), "sk-ant-test");
+  assert.equal(upstream.headers.get("anthropic-version"), "2026-10-21");
+  assert.equal(upstream.headers.get("anthropic-beta"), "server-side-fallback-2026-07-01");
+  assert.equal(calls.length, 2);
+});
+
+test("claude: files are uploaded and deleted through the same check", async () => {
+  const { handle, calls } = setup({
+    ...userRoute(TOM),
+    ["POST https://api.anthropic.com/v1/files"]: () => json(200, { id: "file_abc" }),
+    ["DELETE https://api.anthropic.com/v1/files/file_abc"]: () => json(200, { id: "file_abc", type: "file_deleted" }),
+  });
+  const body = "--x\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.png\"\r\n\r\nPNG\r\n--x--\r\n";
+  const upload = await handle(
+    claudeRequest("/claude/v1/files", { body, headers: { "Content-Type": "multipart/form-data; boundary=x", "Anthropic-Version": null } }),
+    AI_ENV,
+  );
+  assert.equal(upload.status, 200);
+  assert.deepEqual(await upload.json(), { id: "file_abc" });
+  assert.equal(calls[1].headers.get("content-type"), "multipart/form-data; boundary=x", "the boundary is kept");
+  assert.equal(calls[1].headers.get("anthropic-version"), "2026-10-21", "a missing version is pinned");
+
+  const removed = await handle(claudeRequest("/claude/v1/files/file_abc", { method: "DELETE" }), AI_ENV);
+  assert.equal(removed.status, 200);
+  assert.equal(calls[3].method, "DELETE");
+  assert.equal(calls[3].raw, undefined);
+});
+
+test("claude: preflights, origins, paths and methods", async () => {
+  const { handle, calls } = setup();
+  const preflight = await handle(
+    request("/claude/v1/messages", { method: "OPTIONS", headers: { Origin: EDITOR, "Access-Control-Request-Method": "POST" } }),
+    AI_ENV,
+  );
+  assert.equal(preflight.status, 204);
+  assert.equal(preflight.headers.get("Access-Control-Allow-Methods"), "POST, OPTIONS");
+  assert.equal(preflight.headers.get("Access-Control-Allow-Headers"), "Content-Type, Accept, Anthropic-Beta, Anthropic-Version, X-GitHub-Token");
+  const deletion = await handle(request("/claude/v1/files/file_1", { method: "OPTIONS", headers: { Origin: EDITOR } }), AI_ENV);
+  assert.equal(deletion.headers.get("Access-Control-Allow-Methods"), "DELETE, OPTIONS");
+
+  const stranger = await handle(claudeRequest("/claude/v1/messages", { headers: { Origin: "https://evil.example" } }), AI_ENV);
+  assert.equal(stranger.status, 403);
+  assert.equal(stranger.headers.get("Access-Control-Allow-Origin"), null);
+  assert.equal((await handle(claudeRequest("/claude/v1/models"), AI_ENV)).status, 404);
+  assert.equal((await handle(claudeRequest("/claude/v1/files/file_1%2F..%2F..%2Fmessages", { method: "DELETE" }), AI_ENV)).status, 404);
+  assert.equal((await handle(claudeRequest("/claude/v1/files/abc", { method: "DELETE" }), AI_ENV)).status, 404);
+  const wrong = await handle(claudeRequest("/claude/v1/messages", { method: "GET" }), AI_ENV);
+  assert.equal(wrong.status, 405);
+  assert.equal(wrong.headers.get("Allow"), "POST, OPTIONS");
+  assert.equal(calls.length, 0);
+});
+
+test("claude: no key, no sign-in, no length, too large, a beta not allowed, a stranger and outages", async () => {
+  const errorType = async (response) => (await response.json()).error.type;
+  const off = setup();
+  const noKey = await off.handle(claudeRequest("/claude/v1/messages"), ENV);
+  assert.equal(noKey.status, 503);
+  assert.equal(noKey.headers.get("x-should-retry"), "false", "the SDK doesn't retry what can't succeed");
+  assert.equal(await errorType(noKey), "not_configured");
+
+  const { handle, calls } = setup({ ...userRoute(TOM) });
+  assert.equal((await handle(claudeRequest("/claude/v1/messages", { headers: { "X-GitHub-Token": null } }), AI_ENV)).status, 401);
+  assert.equal((await handle(claudeRequest("/claude/v1/messages", { headers: { "Content-Length": null } }), AI_ENV)).status, 411);
+  const large = await handle(claudeRequest("/claude/v1/files", { headers: { "Content-Length": String(32 * 1024 * 1024 + 1) } }), AI_ENV);
+  assert.equal(large.status, 413);
+  const beta = await handle(claudeRequest("/claude/v1/messages", { headers: { "Anthropic-Beta": "code-execution-2025-08-25" } }), AI_ENV);
+  assert.equal(beta.status, 400);
+  assert.match((await beta.json()).error.message, /code-execution-2025-08-25/);
+  assert.equal(calls.length, 0, "nothing reaches GitHub or Anthropic before the request is in order");
+
+  const strangers = setup({ ...userRoute({ id: 1, login: "someone" }) });
+  const refused = await strangers.handle(claudeRequest("/claude/v1/messages"), AI_ENV);
+  assert.equal(refused.status, 403);
+  assert.equal(await errorType(refused), "permission_error");
+  assert.equal(strangers.calls.length, 1, "a stranger never reaches Anthropic");
+
+  // A token GitHub rejects is a 401 the client can refresh, not retried by the SDK;
+  // GitHub failing is a 502, after the Worker's own two retries.
+  const github = setup({ "GET https://api.github.com/user": () => json(401, {}) });
+  const rejected = await github.handle(claudeRequest("/claude/v1/messages"), AI_ENV);
+  assert.equal(rejected.status, 401);
+  assert.equal(await errorType(rejected), "authentication_error");
+  assert.equal(rejected.headers.get("x-should-retry"), "false");
+  const githubDown = setup({ "GET https://api.github.com/user": () => json(503, {}) });
+  assert.equal((await githubDown.handle(claudeRequest("/claude/v1/messages"), AI_ENV)).status, 502);
+  assert.equal(githubDown.calls.length, 3);
+
+  // Anthropic refusing the key isn't the sign-in's fault, so it can't come back as a 401.
+  const badKey = setup({ ...userRoute(TOM), [`POST ${MESSAGES}`]: () => json(401, { type: "error", error: { type: "authentication_error", message: "invalid x-api-key" } }) });
+  const keyRefused = await badKey.handle(claudeRequest("/claude/v1/messages"), AI_ENV);
+  assert.equal(keyRefused.status, 502);
+  assert.equal(keyRefused.headers.get("x-should-retry"), "false");
+  assert.match((await keyRefused.json()).error.message, /refused the Worker's CLAUDE_HOMEPAGE_API_KEY/);
+
+  const down = setup({ ...userRoute(TOM), [`POST ${MESSAGES}`]: () => Promise.reject(new TypeError("fetch failed")) });
+  const unreachable = await down.handle(claudeRequest("/claude/v1/messages"), AI_ENV);
+  assert.equal(unreachable.status, 504);
+  assert.equal(await errorType(unreachable), "api_error");
+
+  const limited = setup({ ...userRoute(TOM), ...streamRoute(429, { "retry-after": "12", "Content-Type": "application/json" }) });
+  const busy = await limited.handle(claudeRequest("/claude/v1/messages"), AI_ENV);
+  assert.equal(busy.status, 429, "Anthropic's own answers pass through as they are");
+  assert.equal(busy.headers.get("retry-after"), "12");
 });
 
 test("health, unknown paths, wrong methods and a missing secret", async () => {

@@ -7,6 +7,10 @@
 // accounts on the allowlist (numeric id AND login) are ever handed a token; a
 // stranger's grant is revoked on the spot.
 //
+// It also holds the Claude key, for the AI suggestions (/describe) and for Ask
+// Claude, whose Messages and Files API requests pass through /claude/v1/… with
+// the key added once the owner's GitHub token checks out.
+//
 // createHandler() takes its side effects as arguments so the unit tests can run
 // the real handler in Node with a recording fake fetch (tests/unit/worker.test.mjs).
 
@@ -66,6 +70,25 @@ const PROMPTS = {
     ...PROMPT_END,
   ].join("\n"),
 };
+
+// Ask Claude (/claude/v1/…): the editor's own Messages and Files API requests,
+// passed through with the key added. Only these three routes, only the
+// editor's origins, only the owner's GitHub token (the X-GitHub-Token header,
+// checked against the allowlist on every request). Bodies are streamed both
+// ways and never parsed, so a long answer costs no CPU here; the editor's
+// client sends only the request headers named below.
+const CLAUDE_ROUTES = [
+  { pattern: /^\/claude\/v1\/messages$/, method: "POST" },
+  { pattern: /^\/claude\/v1\/files$/, method: "POST" },
+  { pattern: /^\/claude\/v1\/files\/file_[A-Za-z0-9_-]{1,100}$/, method: "DELETE" },
+];
+const CLAUDE_MAX_BYTES = 32 * 1024 * 1024;
+// The API version the vendored SDK sends; any other well-formed one is passed on.
+const ANTHROPIC_VERSION = "2026-10-21";
+const CLAUDE_BETAS = new Set([FALLBACK_BETA]);
+const CLAUDE_REQUEST_HEADERS = "Content-Type, Accept, Anthropic-Beta, Anthropic-Version, X-GitHub-Token";
+// What the SDK reads from a response: its id, and the retry advice.
+const CLAUDE_RESPONSE_HEADERS = ["content-type", "request-id", "retry-after", "retry-after-ms", "x-should-retry"];
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -276,6 +299,13 @@ function corsHeaders(origin) {
   return { "Access-Control-Allow-Origin": origin, Vary: "Origin" };
 }
 
+// An error in the Messages API's own shape, so the SDK in the editor reads it
+// as it reads Anthropic's.
+// `retry: false` sets x-should-retry, so the SDK doesn't try again what can't succeed.
+function claudeError(status, type, message, headers = {}, { retry = true } = {}) {
+  return jsonResponse(status, { type: "error", error: { type, message } }, retry ? headers : { ...headers, "x-should-retry": "false" });
+}
+
 export function createHandler({ fetch, randomBytes, now, sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)) }) {
   const nowSeconds = () => Math.floor(now() / 1000);
 
@@ -317,6 +347,12 @@ export function createHandler({ fetch, randomBytes, now, sleep = (ms) => new Pro
   // a 5xx, a 429) would lose the new pair and sign the editor out: those are
   // retried twice. Anything else, or a third failure, returns null.
   async function getUser(accessToken) {
+    return (await checkUser(accessToken)).user ?? null;
+  }
+
+  // The same check, telling a token GitHub rejected ({ rejected: true }, its
+  // 401) from GitHub failing ({}), for routes whose caller can refresh the token.
+  async function checkUser(accessToken) {
     for (let attempt = 0; ; attempt += 1) {
       let response = null;
       try {
@@ -328,10 +364,11 @@ export function createHandler({ fetch, randomBytes, now, sleep = (ms) => new Pro
       }
       if (response && response.ok) {
         const user = await response.json();
-        return { id: user.id, login: user.login };
+        return { user: { id: user.id, login: user.login } };
       }
+      if (response?.status === 401) return { rejected: true };
       const passing = !response || response.status >= 500 || response.status === 429;
-      if (!passing || attempt >= USER_RETRY_DELAYS_MS.length) return null;
+      if (!passing || attempt >= USER_RETRY_DELAYS_MS.length) return {};
       await sleep(USER_RETRY_DELAYS_MS[attempt]);
     }
   }
@@ -509,6 +546,70 @@ export function createHandler({ fetch, randomBytes, now, sleep = (ms) => new Pro
     return jsonResponse(200, suggestion, cors);
   }
 
+  // Ask Claude's requests, passed through to the same path on the Anthropic
+  // API once the token in X-GitHub-Token is the owner's.
+  async function claude(request, config, cors, method, path) {
+    if (!config.claudeKey) return claudeError(503, "not_configured", "The Worker has no CLAUDE_HOMEPAGE_API_KEY.", cors, { retry: false });
+    const token = request.headers.get("X-GitHub-Token");
+    if (!token) return claudeError(401, "authentication_error", "Sign in to the editor first.", cors);
+    let length = null;
+    if (method === "POST") {
+      length = request.headers.get("Content-Length");
+      if (length === null || !/^\d+$/.test(length)) return claudeError(411, "invalid_request_error", "A length is required.", cors);
+      if (Number(length) > CLAUDE_MAX_BYTES) return claudeError(413, "request_too_large", "The request is over 32 MB.", cors);
+    }
+    const betas = (request.headers.get("Anthropic-Beta") || "")
+      .split(",")
+      .map((beta) => beta.trim())
+      .filter(Boolean);
+    const refused = betas.find((beta) => !CLAUDE_BETAS.has(beta));
+    if (refused) return claudeError(400, "invalid_request_error", `The beta ${refused} is not allowed here.`, cors);
+
+    const { user, rejected } = await checkUser(token);
+    if (rejected) return claudeError(401, "authentication_error", "GitHub rejected the sign-in token.", cors, { retry: false });
+    if (!user) return claudeError(502, "api_error", "GitHub could not confirm the sign-in.", cors);
+    if (!isAllowed(config, user)) return claudeError(403, "permission_error", "Only the site's owner can ask Claude.", cors);
+
+    const version = request.headers.get("Anthropic-Version");
+    const headers = {
+      "x-api-key": config.claudeKey,
+      "anthropic-version": version && /^\d{4}-\d{2}-\d{2}$/.test(version) ? version : ANTHROPIC_VERSION,
+      "User-Agent": USER_AGENT,
+    };
+    for (const name of ["Content-Type", "Accept"]) {
+      const value = request.headers.get(name);
+      if (value) headers[name.toLowerCase()] = value;
+    }
+    if (length !== null) headers["content-length"] = length;
+    if (betas.length) headers["anthropic-beta"] = betas.join(",");
+    let upstream;
+    try {
+      upstream = await fetch(`${ANTHROPIC_API}${path.slice("/claude".length)}`, {
+        method,
+        headers,
+        body: method === "POST" ? request.body : undefined,
+        duplex: "half",
+      });
+    } catch {
+      return claudeError(504, "api_error", "Anthropic could not be reached.", cors);
+    }
+    // Anthropic refusing the key is the Worker's problem, not the sign-in's:
+    // a 401 from here always means GitHub rejected the token (see claude-client.js).
+    if (upstream.status === 401) {
+      await upstream.body?.cancel();
+      return claudeError(502, "api_error", "Anthropic refused the Worker's CLAUDE_HOMEPAGE_API_KEY.", cors, { retry: false });
+    }
+    const passed = {};
+    for (const name of CLAUDE_RESPONSE_HEADERS) {
+      const value = upstream.headers.get(name);
+      if (value !== null) passed[name] = value;
+    }
+    return new Response(upstream.body, {
+      status: upstream.status,
+      headers: withBaseHeaders({ ...cors, "Access-Control-Expose-Headers": CLAUDE_RESPONSE_HEADERS.slice(1).join(", "), ...passed }),
+    });
+  }
+
   async function logout(request, config, cors) {
     const body = await readJson(request);
     if (typeof body?.access_token !== "string" || !body.access_token) {
@@ -524,6 +625,35 @@ export function createHandler({ fetch, randomBytes, now, sleep = (ms) => new Pro
     const config = readConfig(env);
     const secure = url.protocol === "https:";
     const method = request.method.toUpperCase();
+
+    if (url.pathname.startsWith("/claude/")) {
+      const route = CLAUDE_ROUTES.find((candidate) => candidate.pattern.test(url.pathname));
+      if (!route) return textResponse(404, "Not found.\n");
+      const origin = request.headers.get("Origin");
+      if (!origin || !config.origins.includes(origin)) {
+        return claudeError(403, "permission_error", "This address can't ask Claude.");
+      }
+      const cors = corsHeaders(origin);
+      if (method === "OPTIONS") {
+        return new Response(null, {
+          status: 204,
+          headers: withBaseHeaders({
+            ...cors,
+            "Access-Control-Allow-Methods": `${route.method}, OPTIONS`,
+            "Access-Control-Allow-Headers": CLAUDE_REQUEST_HEADERS,
+            "Access-Control-Max-Age": "600",
+          }),
+        });
+      }
+      if (method !== route.method) {
+        return claudeError(405, "invalid_request_error", "Method not allowed.", { ...cors, Allow: `${route.method}, OPTIONS` });
+      }
+      try {
+        return await claude(request, config, cors, method, url.pathname);
+      } catch {
+        return claudeError(502, "api_error", "GitHub could not confirm the sign-in.", cors);
+      }
+    }
 
     if (CORS_PATHS.has(url.pathname)) {
       const origin = request.headers.get("Origin");

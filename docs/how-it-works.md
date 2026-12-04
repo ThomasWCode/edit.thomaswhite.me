@@ -6,8 +6,8 @@ What was built, in enough detail to change it safely. The approved plan is [`pla
 
 | Piece | Where | What it does |
 | --- | --- | --- |
-| Editor site | this repository, published by GitHub Pages at `https://edit.thomaswhite.me` | Static page: `index.html`, `editor.css`, `frame.css`, ES modules in `src/`, the vendored parser in `vendor/`. No framework, no build step, no runtime CDN. |
-| Sign-in Worker | `worker/index.mjs`, deployed as `site-editor-auth` to `https://site-editor-auth.thomaswhite.workers.dev` | Holds the GitHub App's client secret and does the OAuth handshake; holds the Claude key (`CLAUDE_HOMEPAGE_API_KEY`) and answers the AI suggestions (`/describe`). Stores nothing. |
+| Editor site | this repository, published by GitHub Pages at `https://edit.thomaswhite.me` | Static page: `index.html`, `editor.css`, `frame.css`, ES modules in `src/`, the vendored parser and Anthropic SDK in `vendor/`. No framework, no build step, no runtime CDN. |
+| Sign-in Worker | `worker/index.mjs`, deployed as `site-editor-auth` to `https://site-editor-auth.thomaswhite.workers.dev` | Holds the GitHub App's client secret and does the OAuth handshake; holds the Claude key (`CLAUDE_HOMEPAGE_API_KEY`), answers the AI suggestions (`/describe`) and passes Ask Claude's requests on to Anthropic (`/claude/v1/…`). Stores nothing. |
 | GitHub App | "Homepage Site Editor" (App ID 5079588, client ID `Iv23lixP9BDtnDivY3vr`), owned by ThomasWCode | Installed on the target repository only. Its user tokens can do what Tom can do, and only in installed repositories. |
 | Target repository | `src/config.js`, `active` | `ThomasWCode/ThomasWCode.github.io-revised` (published at `new.thomaswhite.me`) until the content-strategy merge, then `ThomasWCode/ThomasWCode.github.io` (see "Switching targets"). |
 
@@ -31,6 +31,8 @@ Browser modules (`src/*.js`) load in the page; files ending in `.mjs` (scripts, 
 | `diff-view.js` | The Save dialog's word runs and line hunks. |
 | `describe.js` | What changed, in words: commit messages, pull request titles and descriptions, and what the AI suggestions may see. |
 | `suggest.js` | Asks the Worker's `/describe` for an AI suggestion. |
+| `claude-client.js` | Ask Claude's SDK client, sent through the Worker with only the headers it accepts. |
+| `claude-params.js` | Ask Claude's requests (model, effort, thinking, caching, fallbacks) and what each response cost. |
 | `markdown-files.js` | The Record and blog-source tabs. |
 | `site-files.js` | Which files are pages, their order and labels, and which are read-only. |
 | `config.js` | The targets, the Worker URL and the App's public identifiers. |
@@ -46,7 +48,7 @@ Browser modules (`src/*.js`) load in the page; files ending in `.mjs` (scripts, 
 
 Why localStorage and not a cookie: a refresh-token cookie would be a third-party cookie on `workers.dev`, which Safari blocks and Firefox partitions. The defence is that nothing can run script on the editor's origin: a strict CSP, no inline or third-party script, and a preview frame that runs no script at all.
 
-The Worker answers `GET /` with `site-editor-auth is running. Client secret: set. AI suggestions: on (claude-sonnet-5-5).` (or `missing`, `off`), which is the quickest check after a deploy or a secret change. Every response carries `Cache-Control: no-store`, `Referrer-Policy: no-referrer` and `X-Content-Type-Options: nosniff`; `/refresh`, `/logout` and `/describe` answer CORS only for the exact editor origins.
+The Worker answers `GET /` with `site-editor-auth is running. Client secret: set. AI suggestions: on (claude-sonnet-5-5).` (or `missing`, `off`), which is the quickest check after a deploy or a secret change. Every response carries `Cache-Control: no-store`, `Referrer-Policy: no-referrer` and `X-Content-Type-Options: nosniff`; `/refresh`, `/logout`, `/describe` and Ask Claude's `/claude/v1/…` routes answer CORS only for the exact editor origins.
 
 ## From a click to a one-line diff
 
@@ -206,11 +208,40 @@ Markdown gets changed lines, paired the same way; a change to blank lines alone 
   - an unusable answer: 502.
 - **Anthropic's data handling:** the Messages API keeps no conversation content by default and never trains on it without permission; content flagged by its safety systems may be kept for up to two years (Anthropic's "API and data retention" page, checked 4 December 2026). The JSON schema itself is cached for up to 24 hours.
 
+## Ask Claude
+
+Being built in stages ([`ask-claude-plan.md`](ask-claude-plan.md), "Status"); there is no panel yet. What exists:
+
+- **The proxy:** the Worker's `POST /claude/v1/messages`, `POST /claude/v1/files` and `DELETE /claude/v1/files/<id>` pass requests on to the same Anthropic paths. In this order, it refuses:
+  - no key: 503 `not_configured`, not retried;
+  - no `X-GitHub-Token` header: 401;
+  - a POST without a numeric `Content-Length`: 411; over 32 MB: 413;
+  - a beta header other than `server-side-fallback-2026-07-01`: 400;
+  - a token GitHub rejects: 401 `authentication_error`, not retried (the client refreshes the token and tries once more); GitHub unreachable: 502; a token that isn't Tom's: 403.
+
+  If Anthropic refuses the key, that is a 502, not retried, so a 401 always means the sign-in.
+
+  Its refusals have the API's own error shape (`{type: "error", error: {type, message}}`), so the SDK reads them as typed errors. Anthropic gets only an allowlist of headers: the real key, the client's dated `anthropic-version` (`2026-10-21` when it is missing or malformed), and the content type, accept, length and beta headers. A key sent by the browser is never forwarded. The body is streamed both ways without being parsed, so the Free plan's 10 ms of CPU holds even for a 32 MB upload. The response comes back with its content type, `request-id`, `retry-after`, `retry-after-ms` and `x-should-retry`, which CORS exposes to the page. Only the exact editor origins get CORS, and each route's preflight allows its one method.
+- **The client** (`claude-client.js`): the official SDK, loaded only when first needed. It is vendored as one minified ES module, `vendor/anthropic-sdk.js`, built from `@anthropic-ai/sdk` 1.14.0 by `scripts/bundle-anthropic.mjs`; the licences of everything bundled are in `vendor/anthropic-sdk.LICENSE`. It is pointed at the Worker's `/claude` with a placeholder key. Its `fetch` sends only `content-type`, `accept`, `anthropic-beta`, `anthropic-version` and `X-GitHub-Token`, and the token is read again for every request, so a long conversation outlives a token refresh. The SDK's own headers (its `x-stainless-*` telemetry, the placeholder `Authorization`) never leave the browser, and an SDK upgrade that adds a header can't break the preflight. The SDK retries twice on rate limits, server errors and dropped connections, and honours `retry-after` and `x-should-retry`. A 401 from the Worker gets one retry with a fresh token (`getAccessToken({ rejected })`, as `github-client.js` does). A sign-in that has ended (`SignedOutError`) reaches the SDK as a 401 that isn't retried, so the panel gets one `AuthenticationError` (`isSignedOut()`), not a dropped connection after two retries.
+- **The request** (`claude-params.js`): `claudeParams()` builds each request:
+  - the chosen model and effort, with `max_tokens` 64,000;
+  - adaptive thinking, with its summaries shown;
+  - automatic prompt caching (a top-level `cache_control`);
+  - `fallbacks: "default"` on every model but Haiku 5.5, which has no server-side fallback.
+
+  The first default is Opus 5.5 at `medium`. Checked live on 4 December 2026, once per model, with the text editor tool. Haiku and Sonnet asked for `/index.html`, Opus and Fable for `index.html`, so the tools will normalise paths.
+- **Cost:** `responseCost()` prices a response from its `usage`: input, cache writes, cache reads and output, at the per-model prices in `MODELS`.
+  - Cache writes cost 1.25 times the input price if kept five minutes, and twice it if kept an hour.
+  - Haiku's higher price above 100,000 prompt tokens is included.
+  - With a fallback, every attempt in `usage.iterations` is priced by its own model. An attempt by a model not in the table is counted as unpriced, not guessed.
+  - The prices are from Anthropic's price list of 4 December 2026, and are checked again whenever a model is added.
+- **Locally:** `npm run worker:dev`, with the key in `.dev.vars`; the dev server's `connect-src` already allows `http://127.0.0.1:8787`.
+
 ## Security review
 
 - **Who can sign in:** only the account whose numeric id and login are both on the Worker's allowlist; anyone else's grant is revoked on the spot. The App is installed only on the target repository, and its user tokens never exceed what Tom can already do there.
 - **The secret:** the client secret exists only in Tom's password manager, his user environment variable `GITHUB_HOMEPAGE_CLIENT_SECRET`, and Cloudflare's secret store. It is never committed, logged or sent to the browser. The App's private key is never used (no installation tokens, no JWTs) and is not in the repository (`*.pem` is ignored).
-- **The Claude key:** a Cloudflare secret (`CLAUDE_HOMEPAGE_API_KEY`), also kept in Tom's user environment variable of that name and his Anthropic Console. It never reaches the browser. `/describe` refuses anyone but the allowlisted account, so the key's allowance can't be spent by others, and private files' text is never sent (see "AI suggestions").
+- **The Claude key:** a Cloudflare secret (`CLAUDE_HOMEPAGE_API_KEY`), also kept in Tom's user environment variable of that name and his Anthropic Console. It never reaches the browser. `/describe` and the `/claude/v1/…` routes refuse anyone but the allowlisted account, so the key's allowance can't be spent by others, and `/describe` is never sent private files' text (see "AI suggestions").
 - **Tokens in transit:** the handshake uses state and PKCE; tokens reach the editor only in the URL fragment, which is removed at once; every Worker response is `no-store` and `no-referrer`.
 - **Script on the editor's origin:** the page's CSP is `default-src 'none'; script-src 'self'` with no inline script; styles, fonts, images and media only from the editor and the two site origins; `connect-src` only `api.github.com` and the Worker; `form-action 'none'`, `object-src 'none'`, `base-uri` only the site origins. `frame-ancestors` cannot be set from a meta tag, so the editor refuses to run inside a frame. The preview frame has all scripts removed and its own `script-src 'none'`. Interface text is set with `textContent`; nothing is inserted as HTML.
 - **The Workflows permission:** the App needs Workflows (read and write) as well as Contents (`setup.md`). GitHub lists updating a branch ref (`PATCH /git/refs`) as needing it when workflow files change, and the editor moves `edits` up to `main` over such changes. The risk accepted with it: a stolen sign-in could change the site's workflows, which run with the repositories' secrets and publish the site. What limits it: only Tom's account can sign in, access tokens last eight hours, and the editor writes only the files it edits (pages and the Markdown under `docs/`); workflow changes reach `edits` only through merges of `main`.
@@ -232,7 +263,7 @@ Found and fixed while checking: WebKit ignores script-made data on a constructed
 
 ## Tests
 
-- `npm run test:unit` (Node's test runner, `tests/unit/`): the Worker (every route, exact exchange bodies, cookies, CORS, strangers, the exact Anthropic request and its failures), `auth.js` (expiry, the lock, rotation, the 401 retry), the client (headers, error codes, the commit sequence, `gitBlobSha`), the page model (pinned block, link, image and draft counts for each of the 18 fixture pages, locks, the render copy), text edits (one-line diffs, `&amp;`, hugging tags, NBSP, emptied blocks, the re-serialising fallback, UTF-16 offsets, refusals, and a property test over every editable block of every fixture), drafts and attributes, the editor's drafts (a property test over every block of six fixture pages: the live page unchanged, publishing is the direct edit, discarding restores the file; copies, locks, marks and phrases), structure (+ then × restores the file byte for byte), Markdown, the checks (the unmodified fixtures raise nothing; every rule fires), the descriptions (each kind of change on the fixtures, subjects within 72 characters, the note and title rules, what the AI may see), the suggestion client, the publish flow against the fake GitHub, the vendored bundle (rebuilt and compared byte for byte), the publish allowlist and the npm overrides (each still needed and forcing nothing down: it fails once every package that depends on the overridden one pins that release or a later one itself, or once any pins a newer one). Two came from the data-safety audit (`docs/audits/2026-09-27-merge-safety.md`): `replace-draft-merge.test.mjs` checks that no new version is published over a change merged into its live element, over all 94 clean merges of the fixture pages with git's own merge (`tests/support/git-merge.mjs`), and `delete-race.test.mjs` that a save landing during another device's load is kept.
+- `npm run test:unit` (Node's test runner, `tests/unit/`): the Worker (every route, exact exchange bodies, cookies, CORS, strangers, the exact Anthropic request and its failures), `auth.js` (expiry, the lock, rotation, the 401 retry), the client (headers, error codes, the commit sequence, `gitBlobSha`), the page model (pinned block, link, image and draft counts for each of the 18 fixture pages, locks, the render copy), text edits (one-line diffs, `&amp;`, hugging tags, NBSP, emptied blocks, the re-serialising fallback, UTF-16 offsets, refusals, and a property test over every editable block of every fixture), drafts and attributes, the editor's drafts (a property test over every block of six fixture pages: the live page unchanged, publishing is the direct edit, discarding restores the file; copies, locks, marks and phrases), structure (+ then × restores the file byte for byte), Markdown, the checks (the unmodified fixtures raise nothing; every rule fires), the descriptions (each kind of change on the fixtures, subjects within 72 characters, the note and title rules, what the AI may see), the suggestion client, Ask Claude's client (the real SDK through the real Worker handler to a fake Anthropic that streams real SSE) and its request builder and cost sum, the publish flow against the fake GitHub, the vendored bundle (rebuilt and compared byte for byte), the publish allowlist and the npm overrides (each still needed and forcing nothing down: it fails once every package that depends on the overridden one pins that release or a later one itself, or once any pins a newer one). Two came from the data-safety audit (`docs/audits/2026-09-27-merge-safety.md`): `replace-draft-merge.test.mjs` checks that no new version is published over a change merged into its live element, over all 94 clean merges of the fixture pages with git's own merge (`tests/support/git-merge.mjs`), and `delete-race.test.mjs` that a save landing during another device's load is kept.
 - `npm run test:e2e` (Playwright): thirty-two journeys against the fake GitHub through `page.route`, signing in for real from a Worker-style fragment. Among them, the audit's: typing during a Save, a file renamed on GitHub, a reload while typing, a new version whose live element changed, `edits` kept at or behind `main`, and the pull request's text.
 - Fixtures: `tests/fixtures/site/` holds verbatim LF copies of the site's pages and Markdown at the commit named in `SOURCE.md`, and `FILES.txt` lists that commit's files.
 - `dev/fake-github.js` is an in-memory GitHub (git objects, fast-forward-only refs, three-dot compare, pull requests, check runs, workflow runs, the baseline bot) used by the unit tests, the Playwright suite and `?mock=1`.
