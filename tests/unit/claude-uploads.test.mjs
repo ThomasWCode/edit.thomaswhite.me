@@ -121,9 +121,10 @@ test("a location is found wherever the file holds it: a photo's EXIF past its im
   // Apple's metadata key, in a moov's meta box.
   const keyed = box("moov", box("meta", box("keys", [0, 0, 0, 0, 0, 0, 0, 1], box("mdta", "com.apple.quicktime.location.ISO6709"))));
   assert.equal(await locationOf(new File([ftyp, mdat, keyed], "clip.mp4"), { kind: "video", mediaType: "video/mp4" }), true);
-  // A WebM, or a video with no moov, isn't read as holding one.
-  assert.equal(await locationOf(new File([ftyp, mdat], "clip.mp4"), { kind: "video", mediaType: "video/mp4" }), false);
-  assert.equal(await locationOf(new File([filmed], "clip.webm"), { kind: "video", mediaType: "video/webm" }), false);
+  // A WebM, or a video with no moov, isn't read for one: null, never false, so
+  // it isn't called clean.
+  assert.equal(await locationOf(new File([ftyp, mdat], "clip.mp4"), { kind: "video", mediaType: "video/mp4" }), null);
+  assert.equal(await locationOf(new File([filmed], "clip.webm"), { kind: "video", mediaType: "video/webm" }), null);
   assert.equal(videoHasLocation(filmed.slice(0, 20)), false, "a cut-off moov is not a position");
 });
 

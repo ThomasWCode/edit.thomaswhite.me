@@ -599,7 +599,8 @@ const mediaResult = (anthropic) => anthropic.requests.at(-1).body.messages.at(-1
 
 test("Prepare media, once Tom agrees: the placed original goes to editor-media, and the copies wait for review and are saved as Tom's", async ({ page }) => {
   test.slow();
-  const fake = await createFake();
+  // The run is still going at its first listing, so its link shows.
+  const fake = await createFake({ workflowReads: 2 });
   const anthropic = createFakeAnthropic({ turns: mediaTurns("Made the web copies.") });
   await openEditor(page, fake, { beforeLoad: (page) => routeClaude(page, anthropic) });
   const png = await squarePng(page, 40);
@@ -612,9 +613,15 @@ test("Prepare media, once Tom agrees: the placed original goes to editor-media, 
   await expect(dialog).toContainText("Send this file to Prepare media?");
   await expect(dialog.locator(".media-sources li")).toHaveText([/^Images\/talk\.png · .*placed by Claude, not yet saved$/]);
   expect(fake.head("editor-media")).toBeNull();
+  // The page's clock is moved on by hand through the polls' waits.
+  await page.clock.install();
   await dialog.locator(".dialog-actions button", { hasText: "Send it" }).click();
   // The wait shows in the conversation for as long as the run lasts.
   await expect(page.locator(".claude-waiting")).toHaveText(/^Prepare media is running on GitHub/);
+  // Once GitHub lists the run, the line links to it.
+  await page.clock.runFor(5_000);
+  await expect(page.locator(".claude-waiting a")).toHaveAttribute("href", /^https:\/\/github\.com\/[^/]+\/[^/]+\/actions\/runs\/\d+/);
+  await page.clock.runFor(15_000);
   await expect(page.locator(".claude-item--assistant .claude-text").last()).toHaveText("Made the web copies.", { timeout: 20_000 });
   await expect(page.locator(".claude-waiting")).toHaveCount(0);
 

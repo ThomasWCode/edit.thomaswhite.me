@@ -36,12 +36,13 @@ async function moovOf(file) {
 
 // Whether a photo or an MP4 or QuickTime video holds a GPS position
 // (claude-uploads.js reads it). A photo is read whole: a WebP's EXIF, or a
-// PNG's eXIf, can follow its image data.
+// PNG's eXIf, can follow its image data. Null when the file wasn't read for
+// one: another kind of video, or a moov box not found or too large to read.
 export async function locationOf(file, kind) {
   if (kind.kind === "image") return hasLocation(await bytesOf(file));
-  if (kind.mediaType !== "video/mp4" && kind.mediaType !== "video/quicktime") return false;
+  if (kind.mediaType !== "video/mp4" && kind.mediaType !== "video/quicktime") return null;
   const moov = await moovOf(file).catch(() => null);
-  return moov ? videoHasLocation(moov) : false;
+  return moov ? videoHasLocation(moov) : null;
 }
 
 function canvasBlob(source, width, height, type, quality) {
