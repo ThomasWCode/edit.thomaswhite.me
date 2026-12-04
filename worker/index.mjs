@@ -492,7 +492,8 @@ export function createHandler({ fetch, randomBytes, now, sleep = (ms) => new Pro
       if (error instanceof Anthropic.RateLimitError) {
         return jsonResponse(429, { error: "rate_limited", retry_after: error.headers?.get?.("retry-after") ?? null }, cors);
       }
-      if (error instanceof Anthropic.APIConnectionError) return jsonResponse(504, { error: "ai_unavailable" }, cors);
+      // Unreachable, timed out or overloaded (529): worth another try later.
+      if (error instanceof Anthropic.APIConnectionError || error?.status === 529) return jsonResponse(504, { error: "ai_unavailable" }, cors);
       return jsonResponse(502, { error: "ai_unavailable" }, cors);
     }
     let suggestion = null;

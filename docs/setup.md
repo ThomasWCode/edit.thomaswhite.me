@@ -72,7 +72,7 @@ Tom decided on 27 September to leave both tidy-ups the setup suggested: the App'
 
 ### AI suggestions (Claude)
 
-**Suggest with AI** in the Save and Publish dialogs uses Claude Sonnet 5.5 with Tom's Anthropic key, held by the Worker as the secret `CLAUDE_HOMEPAGE_API_KEY` (Ask Claude uses the same key). How it works and what is sent: [`how-it-works.md`](how-it-works.md), "AI suggestions". Groq was used until 4 December 2026; its key was deleted from the Worker then.
+**Suggest with AI** in the Save and Publish dialogs uses Claude Sonnet 5.5 with Tom's Anthropic key, held by the Worker as the secret `CLAUDE_HOMEPAGE_API_KEY` (Ask Claude uses the same key). How it works and what is sent: [`how-it-works.md`](how-it-works.md), "AI suggestions". Groq was used until 4 December 2026. Its key, `GROQ_API_KEY`, stays in the Worker until the Claude version is deployed and a real suggestion has worked; then it is deleted (`npx wrangler secret delete GROQ_API_KEY`), with Tom's go-ahead.
 
 - **Set or rotate the key:** in this repository, `npx wrangler secret put CLAUDE_HOMEPAGE_API_KEY` and paste the key at the prompt (this redeploys the Worker). A session pipes it from Tom's `CLAUDE_HOMEPAGE_API_KEY` user environment variable without printing it. Then `https://site-editor-auth.thomaswhite.workers.dev/` should say "AI suggestions: on (claude-sonnet-5-5)". After a rotation, delete the old key in the Anthropic Console.
 - **Change the model:** `DESCRIBE_MODEL` in `wrangler.toml` (any current Claude model with structured outputs), then `npx wrangler deploy`.

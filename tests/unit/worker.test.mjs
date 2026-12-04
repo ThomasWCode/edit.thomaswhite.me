@@ -472,6 +472,8 @@ test("describe: no key, bad requests, strangers, Claude's limits, refusals and f
   assert.equal((await cut.handle(describeRequest(asked("pr")), AI_ENV)).status, 502, "a cut-off answer is unusable");
   const failing = setup({ ...userRoute(TOM), [`POST ${ANTHROPIC}`]: () => json(500, { type: "error", error: { type: "api_error", message: "down" } }) });
   assert.equal((await failing.handle(describeRequest(asked("pr")), AI_ENV)).status, 502);
+  const overloaded = setup({ ...userRoute(TOM), [`POST ${ANTHROPIC}`]: () => json(529, { type: "error", error: { type: "overloaded_error", message: "busy" } }) });
+  assert.equal((await overloaded.handle(describeRequest(asked("pr")), AI_ENV)).status, 504, "overloaded is worth another try");
   const unreachable = setup({
     ...userRoute(TOM),
     [`POST ${ANTHROPIC}`]: () => {

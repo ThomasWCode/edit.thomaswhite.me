@@ -201,7 +201,7 @@ Markdown gets changed lines, paired the same way; a change to blank lines alone 
 - **Failures** are shown under the boxes and leave the generated text in place:
   - no key: 503;
   - Anthropic's rate limit: 429, with `retry-after`;
-  - Anthropic unreachable or timed out: 504;
+  - Anthropic unreachable, timed out or overloaded (529): 504;
   - a refusal, an answer cut short or any other API error: 502;
   - an unusable answer: 502.
 - **Anthropic's data handling:** the Messages API keeps no conversation content by default and never trains on it without permission; content flagged by its safety systems may be kept for up to two years (Anthropic's "API and data retention" page, checked 4 December 2026). The JSON schema itself is cached for up to 24 hours.

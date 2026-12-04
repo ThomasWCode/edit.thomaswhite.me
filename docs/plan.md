@@ -35,6 +35,7 @@ Approved on 25 September 2026 after five clarifying questions. This copy is the 
   - when the editor opens with saves on `edits`, no pull request and nothing unsaved, it merges `main` in first, with a merge commit that runs nothing;
   - **Update from main** works with or without a pull request;
   - with a pull request open it stays manual, because updating then runs the checks again.
+- 4 December 2026: `/describe` moved from Groq to Claude Sonnet 5.5, with the same codes and privacy rule, and Ask Claude was planned (`ask-claude-plan.md`, decision 6 and its "Status").
 
 ### Where the build differs from this plan
 
