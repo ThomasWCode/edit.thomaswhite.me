@@ -510,6 +510,45 @@ test("on a phone, Drafts on never widens the page, and the top bars and the pane
   await expect(page.locator("#status-line")).toBeVisible();
 });
 
+test("beside the page, the file list and the side panel fold away to give the page the room, and stay folded over a reload", async ({ page }) => {
+  const fake = await createFake();
+  await openEditor(page, fake);
+  const frameWidth = async () => (await page.locator("#page-frame").boundingBox()).width;
+  const full = await frameWidth();
+  const files = page.locator("#files-toggle");
+  const side = page.locator("#side-toggle");
+
+  await files.click();
+  await expect(files).toHaveAttribute("aria-expanded", "false");
+  await expect(files).toHaveAttribute("title", "Show the file list");
+  await expect(page.locator("#sidebar")).toBeHidden();
+  await side.click();
+  await expect(side).toHaveAttribute("aria-expanded", "false");
+  await expect(page.locator("#panel")).toBeHidden();
+  // The page takes the whole width, and stays editable.
+  expect(await frameWidth()).toBeGreaterThan(full + 500);
+  await frame(page).locator("p", { hasText: "Pick whatever sounds a bit interesting." }).click();
+  await expect(page.locator("#panel")).toBeHidden();
+
+  await page.reload();
+  await frameReady(page);
+  await expect(page.locator("#sidebar")).toBeHidden();
+  await expect(page.locator("#panel")).toBeHidden();
+  await files.click();
+  await side.click();
+  await expect(page.locator("#sidebar")).toBeVisible();
+  await expect(page.locator("#panel")).toBeVisible();
+  await expect.poll(frameWidth).toBe(full);
+
+  // On a narrower screen the panel folds under the page instead: only the
+  // file list's toggle shows beside it, and the page fills the row.
+  await page.setViewportSize({ width: 1000, height: 800 });
+  await expect(side).toBeHidden();
+  await files.click();
+  await expect(page.locator("#sidebar")).toBeHidden();
+  expect((await page.locator("#page-frame").boundingBox()).x).toBeLessThan(10);
+});
+
 test("typing in a block that was never finished survives a reload", async ({ page }) => {
   const fake = await createFake();
   await openEditor(page, fake);

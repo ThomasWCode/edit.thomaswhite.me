@@ -80,6 +80,7 @@
 
         <main class="stage" id="stage">
           <div class="stage-bar">
+            <button type="button" class="button button--quiet button--small fold-toggle" id="files-toggle" aria-label="File list" aria-controls="sidebar" aria-expanded="true" title="Hide the file list">‹</button>
             <h1 class="stage-title" id="stage-title"></h1>
             <p class="stage-path" id="stage-path"></p>
             <div class="stage-tools">
@@ -90,6 +91,7 @@
               <a class="button button--quiet button--small" id="live-link" target="_blank" rel="noopener noreferrer">Open live</a>
               <button type="button" class="button button--quiet button--small" id="discard-button" disabled>Discard page changes</button>
             </div>
+            <button type="button" class="button button--quiet button--small fold-toggle" id="side-toggle" aria-label="Side panel" aria-controls="panel claude-panel" aria-expanded="true" title="Hide the side panel">›</button>
           </div>
           <div class="stage-body" id="stage-body">
             <div class="stage-message" id="stage-message" role="status"></div>

@@ -466,6 +466,39 @@ h3 {
   margin-left: auto;
 }
 
+/* Folds the file list and the side panel away, beside the page. */
+.fold-toggle {
+  min-width: 1.75rem;
+  padding-right: 0.4rem;
+  padding-left: 0.4rem;
+  font-size: 1rem;
+  line-height: 1;
+}
+
+@media (min-width: 761px) {
+  .app[data-files="collapsed"] .sidebar {
+    display: none;
+  }
+
+  .app[data-files="collapsed"] .workspace {
+    grid-template-columns: minmax(0, 1fr) var(--panel-width);
+  }
+}
+
+@media (min-width: 1101px) {
+  .app[data-side="collapsed"] .panel {
+    display: none;
+  }
+
+  .app[data-side="collapsed"] .workspace {
+    grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
+  }
+
+  .app[data-files="collapsed"][data-side="collapsed"] .workspace {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 .stage-body {
   position: relative;
   flex: 1;
@@ -887,6 +920,19 @@ textarea.claude-input {
   .sidebar {
     grid-row: 1 / span 3;
   }
+
+  /* The panel already folds under the page here. */
+  #side-toggle {
+    display: none;
+  }
+
+  .app[data-files="collapsed"] .workspace {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .app[data-files="collapsed"] :is(.stage, .panel-toggle, .panel) {
+    grid-column: 1;
+  }
 }
 
 @media (max-width: 760px) {
@@ -919,6 +965,11 @@ textarea.claude-input {
   .sidebar-toggle,
   .bars-toggle {
     display: inline-flex;
+  }
+
+  /* The file list is a drawer here. */
+  #files-toggle {
+    display: none;
   }
 
   /* On a phone the page itself gets the room: no editor name, site link, file

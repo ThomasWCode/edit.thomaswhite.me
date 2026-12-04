@@ -707,6 +707,36 @@ test("a conversation with only an attached text file stays open past a week; one
 });
 
 // A file's blob held back until `release()`, so a test can act while it loads.
+test("Ask Claude and a quote for it unfold the side panel, and its fold outlives a reload with Claude open", async ({ page }) => {
+  const fake = await createFake();
+  await openEditor(page, fake, { beforeLoad: (page) => routeClaude(page, createFakeAnthropic()) });
+  const claude = page.locator("#claude-panel");
+  const side = page.locator("#side-toggle");
+  await page.locator("#claude-button").click();
+  await expect(claude).toBeVisible();
+  await side.click();
+  await expect(claude).toBeHidden();
+
+  // Ask Claude, open but folded away, shows it rather than closing it.
+  await page.locator("#claude-button").click();
+  await expect(claude).toBeVisible();
+  await expect(side).toHaveAttribute("aria-expanded", "true");
+
+  // Folded with Claude open, it stays folded over a reload.
+  await side.click();
+  await page.reload();
+  await expect(frame(page).locator("h1")).toHaveText("Hi, I’m Tom.");
+  await expect(page.locator("#claude-button")).toHaveAttribute("aria-pressed", "true");
+  await expect(side).toHaveAttribute("aria-expanded", "false");
+  await expect(claude).toBeHidden();
+
+  // A quote for Claude unfolds it, so it lands where Tom sees it.
+  await frame(page).locator("p", { hasText: "Pick whatever sounds a bit interesting." }).click();
+  await page.locator(".edit-toolbar-button", { hasText: "Quote" }).click();
+  await expect(claude).toBeVisible();
+  await expect(page.locator(".claude-quote-chip")).toContainText("Pick whatever sounds a bit interesting.");
+});
+
 async function holdBlob(page, path) {
   const sha = await gitBlobSha(readFixture(path));
   let release;

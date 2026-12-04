@@ -814,6 +814,7 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
   function quoteBlock(key) {
     const entry = current();
     if (!entry || !entry.model || !claudePanel) return;
+    unfoldSide();
     const words = preview.lastSelection();
     if (words && words.key === key && words.text.trim()) {
       claudePanel.addQuote({ path: entry.path, what: "selected words", text: words.text });
@@ -2096,7 +2097,11 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
       preview.refreshToolbar();
     });
     toggle.hidden = false;
-    toggle.onclick = () => claudePanel.toggle();
+    // With the side panel folded away, Ask Claude shows it with Claude in it,
+    // open already or not.
+    toggle.onclick = () => {
+      if (!unfoldSide() || !claudePanel.isOpen) claudePanel.toggle();
+    };
     let reopen = false;
     try {
       reopen = sessionStorage.getItem("siteEditor.claude.open") === "yes";
@@ -2258,12 +2263,25 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
 
   // ---- Collapsing the bars -----------------------------------------------------------
   // On a phone the top bars, and wherever the panel sits under the page the
-  // panel, fold away to give the page the room. Remembered for this tab only.
+  // panel, fold away to give the page the room; beside the page, the file list
+  // and the side panel (the selection panel or Ask Claude) fold away from the
+  // ends of the stage bar. Remembered for this tab only.
 
   const BAR_LABELS = {
     top: { toggle: "topbar-toggle", open: "▴", closed: "▾", openTitle: "Hide the top bars", closedTitle: "Show the top bars" },
     panel: { toggle: "panel-toggle", open: "▾ Hide panel", closed: "▴ Show panel" },
+    files: { toggle: "files-toggle", open: "‹", closed: "›", openTitle: "Hide the file list", closedTitle: "Show the file list" },
+    side: { toggle: "side-toggle", open: "›", closed: "‹", openTitle: "Hide the side panel", closedTitle: "Show the side panel" },
   };
+
+  // The side panel unfolded for something Tom asked to see in it (Ask Claude,
+  // a quote for it): whether it was folded. Only Tom's own actions unfold it,
+  // so a fold is kept over a reload with Ask Claude open.
+  function unfoldSide() {
+    if ($("app").dataset.side !== "collapsed") return false;
+    setCollapsed("side", false);
+    return true;
+  }
 
   function readCollapsed(bar) {
     try {
