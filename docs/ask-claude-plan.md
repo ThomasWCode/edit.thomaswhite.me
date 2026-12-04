@@ -4,7 +4,8 @@ Planned on 4 December 2026 with Tom; not built yet. When it is built, `how-it-wo
 
 ## Status
 
-- 4 December 2026: plan written after four clarifying questions. Nothing implemented. The next step is Tom's go-ahead for stage 0.
+- 4 December 2026: plan written after four clarifying questions. Tom then asked for the whole plan to be built, with the away defaults for pull requests (Codex rounds, then a Claude review, merge on green), and added decisions 7 and 8.
+- 4 December 2026: stage 0 built. `/describe` runs on Claude Sonnet 5.5 through the official SDK in the Worker, checked live (four suggestions, about 2.5 seconds and a quarter of a cent each).
 
 ## What Tom asked for
 
@@ -23,6 +24,7 @@ Planned on 4 December 2026 with Tom; not built yet. When it is built, `how-it-wo
 5. **Scope: pages, CSS, JavaScript, images and new pages.** The header, footer, `<head>` and locked parts may be changed, flagged in review. Never: `.github/`, `scripts/`, `tests/` (except `tests/support/page-manifest.mjs`, which every new page must join), package files, `CNAME`, `_config.yml` and the lint, test and Lighthouse configs. `cv.html` stays read-only (the CV needs its PDF rebuilt, which can't happen in the browser), and so do the three redirects.
 6. **The commit and pull request suggestions (`/describe`) move from Groq to Claude Sonnet 5.5**, with the same key, and the Groq key is removed afterwards.
 7. **No spending cap of any kind** (Tom, 4 December): no per-conversation or per-turn limit in the editor, and no spend limit on the key. The editor shows what each conversation has cost so far instead.
+8. **Quote a selection to Claude** (Tom, 4 December): while the Ask Claude panel is open, selecting text or a section in the preview, or text in a Markdown tab, shows a **Quote to Claude** button. It attaches the selection to the next prompt (see "Quoting").
 
 ## Facts checked (4 December 2026)
 
@@ -75,6 +77,12 @@ Browser (edit.thomaswhite.me)                 Worker (site-editor-auth)         
 - **`prepare_media`**: asks for WebP derivatives of an image at given widths, or an optimised MP4 of a video (see "Images and videos"). Tom confirms each call in the panel, because it costs Actions minutes. The tool result lists each file made, with its true width, height and size, which Claude then writes into `srcset`, `width` and `height`.
 - No web, no network and no GitHub access. Site files and uploads are data, never instructions: the system prompt says so, and nothing Claude does reaches GitHub without Tom's review and Save.
 - Each request allows 40 tool turns at most. Beyond that the panel asks whether to continue.
+
+### Quoting
+
+- With the panel open, a selection in the preview (the remembered selection the Drafts buttons already use), a selected block or section in the side panel, or a selection in a Markdown tab's textarea shows **Quote to Claude**: in the block toolbar, the side panel's block part and beside the textarea.
+- A quote appears above the prompt box as a removable chip with its page and an excerpt. When sent, it becomes part of the user message as data: the file path, the element key and tag (for the preview) or the line numbers (for Markdown), and the exact source of the quoted text, so Claude can find it with `view` and `str_replace`.
+- Several quotes can wait for one prompt; they are cleared once sent.
 
 ### Uploads
 

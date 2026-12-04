@@ -36,8 +36,8 @@ test("the Worker's refusals become readable errors", async () => {
   const off = await failure(() => json(503, { error: "ai_not_configured" }));
   assert.ok(off instanceof SuggestError);
   assert.equal(off.code, "ai_not_configured");
-  assert.match(off.message, /no Groq key/);
-  assert.match((await failure(() => json(429, { error: "rate_limited", retry_after: "7" }))).message, /allowance.*Groq asks for 7 s/);
+  assert.match(off.message, /no Claude key/);
+  assert.match((await failure(() => json(429, { error: "rate_limited", retry_after: "7" }))).message, /rate limited.*Anthropic asks for 7 s/);
   assert.equal((await failure(() => new Response("oops", { status: 500 }))).code, "http_500");
   const offline = await failure(() => {
     throw new TypeError("fetch failed");

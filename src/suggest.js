@@ -1,5 +1,5 @@
 // AI suggestions for a commit message or a pull request, from the sign-in
-// Worker's /describe route, which holds the Groq key and checks the sign-in.
+// Worker's /describe route, which holds the Claude key and checks the sign-in.
 // The caller sends what describe.js's forAi() produces: the change lines of
 // published pages, and for private files (the Record, blog sources) a count.
 
@@ -12,12 +12,12 @@ export class SuggestError extends Error {
 }
 
 const MESSAGES = {
-  ai_not_configured: "AI suggestions aren't set up: the Worker has no Groq key.",
-  rate_limited: "Groq's free allowance is used up for now. Try again in a minute.",
+  ai_not_configured: "AI suggestions aren't set up: the Worker has no Claude key.",
+  rate_limited: "Claude is busy for now (rate limited). Try again in a minute.",
   not_allowed: "Only the site's owner can ask for suggestions.",
   github_unavailable: "GitHub didn't confirm your sign-in. Try again in a moment.",
-  ai_unavailable: "Groq didn't answer. Try again in a moment.",
-  ai_unusable: "Groq's answer couldn't be used. Try again.",
+  ai_unavailable: "Claude didn't answer. Try again in a moment.",
+  ai_unusable: "Claude's answer couldn't be used. Try again.",
   too_large: "Too many changes to describe at once.",
   invalid_request: "The editor sent a request the Worker didn't accept.",
 };
@@ -44,7 +44,7 @@ export function createSuggester({ workerUrl, fetch, getAccessToken }) {
     }
     if (!response.ok || !data || typeof data.title !== "string") {
       const code = data && typeof data.error === "string" ? data.error : `http_${response.status}`;
-      const wait = code === "rate_limited" && data.retry_after ? ` (Groq asks for ${data.retry_after} s)` : "";
+      const wait = code === "rate_limited" && data.retry_after ? ` (Anthropic asks for ${data.retry_after} s)` : "";
       throw new SuggestError(code, `${MESSAGES[code] || `The suggestion failed (${code}).`}${wait}`);
     }
     return { title: data.title, body: typeof data.body === "string" ? data.body : "" };

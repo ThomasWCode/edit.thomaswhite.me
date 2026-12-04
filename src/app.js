@@ -977,7 +977,7 @@ export function createApp({ target, client, user, onSignedOut, suggest = null })
 
   // Editable words for a commit or a pull request: a one-line title and a
   // longer text, prefilled with what the editor generated. "Suggest with AI"
-  // asks the Worker (Groq) and puts its answer in the fields, to check and edit
+  // asks the Worker (Claude Sonnet 5.5) and puts its answer in the fields, to check and edit
   // before use. `changes` is describe.js's forAi(): no private file content.
   function messageFields({ kind, title, body, changes, titleLabel, bodyLabel, bodyHint = null }) {
     const titleInput = h("input", { type: "text", class: "text-input message-title", maxlength: "120", spellcheck: "true" });
@@ -994,12 +994,12 @@ export function createApp({ target, client, user, onSignedOut, suggest = null })
         "Suggest with AI",
         async () => {
           ask.disabled = true;
-          status.textContent = "Asking Groq…";
+          status.textContent = "Asking Claude…";
           try {
             const result = await suggest(kind, changes);
             titleInput.value = result.title;
             bodyInput.value = result.body;
-            status.textContent = "Suggested by AI (Groq, through the editor's Worker). Check it before you use it.";
+            status.textContent = "Suggested by AI (Claude, through the editor's Worker). Check it before you use it.";
           } catch (error) {
             if (error instanceof SignedOutError) onSignedOut(error.message);
             status.textContent = error.message || "The suggestion failed.";
@@ -1014,7 +1014,7 @@ export function createApp({ target, client, user, onSignedOut, suggest = null })
           "div",
           { class: "button-row message-actions" },
           ask,
-          h("span", { class: "small" }, "Sends the page changes to Groq; the Record and blog sources only as a count."),
+          h("span", { class: "small" }, "Sends the page changes to Claude; the Record and blog sources only as a count."),
         ),
       );
     }

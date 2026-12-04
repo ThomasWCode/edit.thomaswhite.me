@@ -96,7 +96,7 @@ export async function createMockSession({ target }) {
     document.body.append(panel);
   }
 
-  // A stand-in for the Worker's AI suggestions: no network, no Groq.
+  // A stand-in for the Worker's AI suggestions: no network, no Claude.
   async function suggest(kind, changes) {
     await new Promise((resolve) => setTimeout(resolve, 400));
     const pages = changes.map((change) => change.file);
