@@ -1,0 +1,240 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { createToolRunner, normalisePath, PAGE_MANIFEST, TOOLS } from "../../src/claude-tools.js";
+import { targets } from "../../src/config.js";
+
+const target = targets.preview;
+
+// A workspace over an in-memory map, as app.js's will be over the working copies.
+function workspace(files, { images = {}, findings = [] } = {}) {
+  const map = new Map(Object.entries(files));
+  const writes = [];
+  return {
+    map,
+    writes,
+    paths: () => [...map.keys(), ...Object.keys(images)],
+    readText: async (path) => {
+      const value = map.get(path);
+      if (value instanceof Uint8Array) return new TextDecoder("utf-8", { fatal: true }).decode(value);
+      return value ?? null;
+    },
+    writeText: async (path, text) => {
+      writes.push(path);
+      map.set(path, text);
+    },
+    readImage: async (path) => images[path],
+    runChecks: async () => findings,
+  };
+}
+
+const SITE = {
+  "index.html": "<main>\n<p>Hello</p>\n<p>World</p>\n</main>\n",
+  "cv.html": "<p>CV</p>\n",
+  "CSS/site.css": "body { color: red; }\n",
+  "JS/site.js": "console.log(1);\n",
+  "docs/record.md": "# Record\nPhysics prize.\n",
+  "docs/blog-sources/a-post.md": "Notes.\n",
+  "scripts/drafts.mjs": "export {};\n",
+  "AGENTS.md": "Rules.\n",
+  [PAGE_MANIFEST]: "export const pages = [];\n",
+};
+
+let id = 0;
+function call(name, input) {
+  id += 1;
+  return { type: "tool_use", id: `toolu_${id}`, name, input };
+}
+const edit = (input) => call("str_replace_based_edit_tool", input);
+
+test("paths are normalised and nothing may leave the site", () => {
+  assert.equal(normalisePath("/index.html"), "index.html");
+  assert.equal(normalisePath("./CSS/site.css"), "CSS/site.css");
+  assert.equal(normalisePath("blog/"), "blog");
+  assert.equal(normalisePath("/"), "");
+  for (const bad of ["../secret", "CSS/../../x", "a//b", "C:\\x", "%2e%2e/x", "a/./b"]) {
+    assert.throws(() => normalisePath(bad), /isn't a path inside the site/, bad);
+  }
+});
+
+test("view numbers a file's lines, with or without a leading slash, and honours view_range", async () => {
+  const run = createToolRunner({ workspace: workspace(SITE), target });
+  const whole = await run(edit({ command: "view", path: "/index.html" }));
+  assert.equal(whole.result.is_error, undefined);
+  assert.equal(whole.result.content, "index.html:\n     1\t<main>\n     2\t<p>Hello</p>\n     3\t<p>World</p>\n     4\t</main>");
+  const part = await run(edit({ command: "view", path: "index.html", view_range: [2, -1] }));
+  assert.match(part.result.content, /^index\.html:\n {5}2\t<p>Hello<\/p>\n {5}3\t<p>World<\/p>\n {5}4\t<\/main>$/);
+  const outside = await run(edit({ command: "view", path: "index.html", view_range: [3, 9] }));
+  assert.equal(outside.result.is_error, true);
+});
+
+test("view of a folder lists two levels; of the site, its top", async () => {
+  const run = createToolRunner({ workspace: workspace(SITE), target });
+  const docs = await run(edit({ command: "view", path: "docs" }));
+  assert.match(docs.result.content, /docs\/blog-sources\/\ndocs\/blog-sources\/a-post\.md\ndocs\/record\.md/);
+  const top = await run(edit({ command: "view", path: "/" }));
+  assert.match(top.result.content, /^Files and folders up to two levels inside the site:/);
+  assert.match(top.result.content, /\nCSS\/site\.css\n/);
+});
+
+test("reading a private file is reported, so Tom is told", async () => {
+  const run = createToolRunner({ workspace: workspace(SITE), target });
+  const { effects } = await run(edit({ command: "view", path: "docs/record.md" }));
+  assert.deepEqual(effects.privateRead, ["docs/record.md"]);
+  const search = await run(call("search_site", { pattern: "prize" }));
+  assert.deepEqual(search.effects.privateRead, ["docs/record.md"]);
+});
+
+test("str_replace changes exactly the matched span and leaves every other byte alone", async () => {
+  // A file with CRLF line endings and no final newline: none of that is normalised.
+  const files = { ...SITE, "physics.html": "<p>see this</p>\r\n<p>and that</p>" };
+  const space = workspace(files);
+  const run = createToolRunner({ workspace: space, target });
+  const { result, effects } = await run(edit({ command: "str_replace", path: "physics.html", old_str: "see this", new_str: "watch this" }));
+  assert.equal(result.is_error, undefined);
+  assert.equal(space.map.get("physics.html"), "<p>watch this</p>\r\n<p>and that</p>");
+  assert.deepEqual(effects.changed, ["physics.html"]);
+  assert.match(result.content, /^Edited physics\.html\. Lines 1–1/);
+});
+
+test("str_replace refuses no match and several matches, naming the lines", async () => {
+  const run = createToolRunner({ workspace: workspace(SITE), target });
+  const none = await run(edit({ command: "str_replace", path: "index.html", old_str: "Goodbye", new_str: "x" }));
+  assert.equal(none.result.is_error, true);
+  assert.match(none.result.content, /isn't in index\.html/);
+  const many = await run(edit({ command: "str_replace", path: "index.html", old_str: "<p>", new_str: "<p class=\"x\">" }));
+  assert.equal(many.result.is_error, true);
+  assert.match(many.result.content, /2 times \(lines 2, 3\)/);
+});
+
+test("insert puts whole lines after the given line, 0 meaning the top", async () => {
+  const space = workspace({ ...SITE, "a.html": "one\ntwo" });
+  const run = createToolRunner({ workspace: space, target });
+  await run(edit({ command: "insert", path: "a.html", insert_line: 0, insert_text: "zero" }));
+  assert.equal(space.map.get("a.html"), "zero\none\ntwo");
+  await run(edit({ command: "insert", path: "a.html", insert_line: 3, insert_text: "three\n" }));
+  assert.equal(space.map.get("a.html"), "zero\none\ntwo\nthree\n");
+  const bad = await run(edit({ command: "insert", path: "a.html", insert_line: 9, insert_text: "x" }));
+  assert.equal(bad.result.is_error, true);
+  assert.match(bad.result.content, /from 0 \(before the first line\) to 4/);
+});
+
+test("create makes new pages and CSS with LF and a final newline, and never overwrites", async () => {
+  const space = workspace(SITE);
+  const run = createToolRunner({ workspace: space, target });
+  const page = await run(edit({ command: "create", path: "/talks.html", file_text: "---\r\nlayout: x\r\n---\r\n<p>Talks</p>" }));
+  assert.equal(page.result.is_error, undefined);
+  assert.equal(space.map.get("talks.html"), "---\nlayout: x\n---\n<p>Talks</p>\n");
+  assert.match(page.result.content, /tests\/support\/page-manifest\.mjs/);
+  const again = await run(edit({ command: "create", path: "index.html", file_text: "x" }));
+  assert.equal(again.result.is_error, true);
+  assert.match(again.result.content, /already exists/);
+  const clash = await run(edit({ command: "create", path: "css/new.css", file_text: "x" }));
+  assert.match(clash.result.content, /differs only in case from CSS/);
+});
+
+test("writes stay inside the scope: pages, CSS, JS, the Record, blog sources and the page manifest", async () => {
+  const space = workspace(SITE);
+  const run = createToolRunner({ workspace: space, target });
+  const allowed = [
+    ["CSS/site.css", "red", "blue"],
+    ["JS/site.js", "1", "2"],
+    [PAGE_MANIFEST, "[]", "[\"talks.html\"]"],
+    ["docs/blog-sources/a-post.md", "Notes.", "More notes."],
+  ];
+  for (const [path, oldText, newText] of allowed) {
+    const { result } = await run(edit({ command: "str_replace", path, old_str: oldText, new_str: newText }));
+    assert.equal(result.is_error, undefined, path);
+  }
+  const refused = [
+    ["cv.html", "CV", /read-only/],
+    ["scripts/drafts.mjs", "export", /outside what Ask Claude may change/],
+    ["AGENTS.md", "Rules", /outside what Ask Claude may change/],
+  ];
+  for (const [path, oldText, reason] of refused) {
+    const { result } = await run(edit({ command: "str_replace", path, old_str: oldText, new_str: "x" }));
+    assert.equal(result.is_error, true, path);
+    assert.match(result.content, reason, path);
+  }
+  for (const path of [".github/workflows/x.yml", "package.json", "CNAME", "_config.yml", "tests/e2e/x.mjs", "Images/x.svg", "CSS/x.js"]) {
+    const { result } = await run(edit({ command: "create", path, file_text: "x" }));
+    assert.equal(result.is_error, true, path);
+  }
+  assert.deepEqual(space.writes, allowed.map(([path]) => path));
+});
+
+test("a change to a private file is flagged for its own alert and review", async () => {
+  const run = createToolRunner({ workspace: workspace(SITE), target });
+  const { effects } = await run(edit({ command: "str_replace", path: "docs/record.md", old_str: "Physics prize.", new_str: "Physics prize, 2025." }));
+  assert.deepEqual(effects.privateChanged, ["docs/record.md"]);
+});
+
+test("search_site finds plain text or a pattern, within a folder, with caps and refusals", async () => {
+  const run = createToolRunner({ workspace: workspace(SITE), target });
+  const plain = await run(call("search_site", { pattern: "<p>", path: "/" }));
+  assert.equal(plain.result.content, "cv.html:1: <p>CV</p>\nindex.html:2: <p>Hello</p>\nindex.html:3: <p>World</p>");
+  const scoped = await run(call("search_site", { pattern: "color:\\s+\\w+", regex: true, path: "CSS/" }));
+  assert.equal(scoped.result.content, "CSS/site.css:1: body { color: red; }");
+  const nocase = await run(call("search_site", { pattern: "WORLD", ignore_case: true }));
+  assert.equal(nocase.result.content, "index.html:3: <p>World</p>");
+  const invalid = await run(call("search_site", { pattern: "(", regex: true }));
+  assert.equal(invalid.result.is_error, true);
+  const long = await run(call("search_site", { pattern: "x".repeat(201) }));
+  assert.equal(long.result.is_error, true);
+});
+
+test("run_checks lists the findings for Claude's changes", async () => {
+  const findings = [{ path: "index.html", level: "error", message: "“leverage” is a banned word." }];
+  const run = createToolRunner({ workspace: workspace(SITE, { findings }), target });
+  const { result } = await run(call("run_checks", {}));
+  assert.equal(result.content, "- error: index.html: “leverage” is a banned word.");
+  const clean = await createToolRunner({ workspace: workspace(SITE), target })(call("run_checks", {}));
+  assert.equal(clean.result.content, "No problems found in the files you changed.");
+});
+
+test("view_image returns the image as an image block; text tools point to it", async () => {
+  const images = { "Images/a.webp": { mediaType: "image/webp", data: "UklGRg==", bytes: 2048 } };
+  const run = createToolRunner({ workspace: workspace(SITE, { images }), target });
+  const { result } = await run(call("view_image", { path: "/Images/a.webp" }));
+  assert.deepEqual(result.content, [
+    { type: "text", text: "Images/a.webp (2 KB)" },
+    { type: "image", source: { type: "base64", media_type: "image/webp", data: "UklGRg==" } },
+  ]);
+  const asText = await run(edit({ command: "view", path: "Images/a.webp" }));
+  assert.match(asText.result.content, /use view_image/);
+});
+
+test("every call gets a result: bad input, unknown commands and tools, non-UTF-8 files and editor failures", async () => {
+  const files = { ...SITE, "odd.html": new Uint8Array([0xff, 0xfe, 0x00]) };
+  const space = workspace(files);
+  const run = createToolRunner({ workspace: space, target });
+  const cases = [
+    [edit({ command: "undo_edit", path: "index.html" }), /isn't available here/],
+    [edit({ command: "toString", path: "index.html" }), /isn't available here/],
+    [edit("not an object"), /must be an object/],
+    [edit({ command: "view", path: 7 }), /path must be a string/],
+    [edit({ command: "view", path: "missing.html" }), /There is no file missing\.html/],
+    [edit({ command: "view", path: "odd.html" }), /isn't UTF-8 text/],
+    [call("make_coffee", {}), /no tool called make_coffee/],
+  ];
+  for (const [block, message] of cases) {
+    const { result } = await run(block);
+    assert.equal(result.tool_use_id, block.id);
+    assert.equal(result.is_error, true);
+    assert.match(result.content, message);
+  }
+  space.writeText = async () => {
+    throw new Error("storage full");
+  };
+  const failed = await run(edit({ command: "str_replace", path: "index.html", old_str: "Hello", new_str: "Hi" }));
+  assert.equal(failed.result.is_error, true);
+  assert.match(failed.result.content, /couldn't run this: storage full/);
+});
+
+test("the custom tools stream their input and say what they do", () => {
+  assert.deepEqual(TOOLS.map((tool) => tool.name), ["str_replace_based_edit_tool", "search_site", "run_checks", "view_image"]);
+  for (const tool of TOOLS.slice(1)) {
+    assert.equal(tool.eager_input_streaming, true, tool.name);
+    assert.ok(tool.description.length > 20, tool.name);
+    assert.equal(tool.input_schema.additionalProperties, false, tool.name);
+  }
+});
