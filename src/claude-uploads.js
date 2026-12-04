@@ -16,6 +16,10 @@ export const MAX_FRAMES = 20;
 export const MAX_CONVERSATION_IMAGES = 80;
 export const MAX_UPLOAD_BYTES = 100 * 1024 * 1024;
 export const MAX_TEXT_BYTES = 200 * 1024;
+// A PDF goes to Claude as it is, through the Worker, which takes 32 MB at most.
+export const MAX_PDF_BYTES = 32 * 1024 * 1024;
+// The largest file placed on the site: GitHub warns above 50 MB and refuses above 100 MB.
+export const MAX_SITE_BYTES = 50 * 1024 * 1024;
 
 const IMAGE_TYPES = { "image/png": [".png"], "image/jpeg": [".jpg", ".jpeg"], "image/gif": [".gif"], "image/webp": [".webp"] };
 const VIDEO_TYPES = { "video/mp4": [".mp4", ".m4v"], "video/quicktime": [".mov"], "video/webm": [".webm"] };
@@ -38,7 +42,11 @@ export function sniffType(bytes) {
   if (startsWith(bytes, ascii("RIFF")) && startsWith(bytes, ascii("WEBP"), 8)) return "image/webp";
   if (startsWith(bytes, ascii("%PDF-"))) return "application/pdf";
   if (startsWith(bytes, [0x1a, 0x45, 0xdf, 0xa3])) return "video/webm";
-  if (startsWith(bytes, ascii("ftyp"), 4)) return startsWith(bytes, ascii("qt  "), 8) ? "video/quicktime" : "video/mp4";
+  if (startsWith(bytes, ascii("ftyp"), 4)) {
+    // HEIF photos share the MP4 container: told apart by the brand.
+    if (["heic", "heix", "mif1", "msf1"].some((brand) => startsWith(bytes, ascii(brand), 8))) return "image/heic";
+    return startsWith(bytes, ascii("qt  "), 8) ? "video/quicktime" : "video/mp4";
+  }
   return null;
 }
 
@@ -60,9 +68,16 @@ export function classifyUpload({ name, size, bytes }) {
   if (extension === ".svg") return { kind: "refused", reason: `${name} is an SVG: it can carry scripts, so it isn't taken. Export it as PNG.` };
   if (OFFICE.has(extension)) return { kind: "refused", reason: `${name} is an Office file: export it as PDF and upload that.` };
   const sniffed = sniffType(bytes);
+  // Only Safari decodes HEIC, so Claude's copy can't be made elsewhere.
+  if (sniffed === "image/heic" || extension === ".heic" || extension === ".heif") {
+    return { kind: "refused", reason: `${name} is a HEIC photo, which most browsers can't read: export it as JPEG and upload that.` };
+  }
   if (sniffed && IMAGE_TYPES[sniffed]) return { kind: "image", mediaType: sniffed };
   if (sniffed && VIDEO_TYPES[sniffed]) return { kind: "video", mediaType: sniffed };
-  if (sniffed === "application/pdf") return { kind: "pdf", mediaType: sniffed };
+  if (sniffed === "application/pdf") {
+    if (size > MAX_PDF_BYTES) return { kind: "refused", reason: `${name} is over 32 MB, the most a PDF can be sent to Claude: send the pages that matter.` };
+    return { kind: "pdf", mediaType: sniffed };
+  }
   if (TEXT_EXTENSIONS.has(extension)) {
     if (size > MAX_TEXT_BYTES) return { kind: "refused", reason: `${name} is over 200 KB of text: send the part that matters.` };
     if (!isUtf8(bytes)) return { kind: "refused", reason: `${name} isn't UTF-8 text.` };
@@ -157,10 +172,11 @@ function tiffHasGps(bytes, start) {
 // media" fills), a PDF at the top level beside the CV (docs/ isn't built into
 // the site, so a PDF there would never be served); the extension must match
 // the bytes.
-export function placeRefusal(path, { kind, mediaType }) {
+export function placeRefusal(path, { kind, mediaType, size = 0 }) {
   const extension = extensionOf(path);
   const name = path.slice(path.lastIndexOf("/") + 1);
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name)) return "The file name may use only letters, digits, '.', '_' and '-', and must start with a letter or digit.";
+  if (size > MAX_SITE_BYTES) return "This upload is over 50 MB, too large for the site's repository (GitHub warns above 50 MB): Tom can compress or shorten it and upload it again.";
   if (kind === "image" || kind === "video") {
     if (!path.startsWith("Images/") || path.startsWith("Images/optimized/")) return "Images and videos go under Images/ (Images/optimized/ is for the derivatives Prepare media makes).";
     const allowed = (kind === "image" ? IMAGE_TYPES : VIDEO_TYPES)[mediaType] ?? [];

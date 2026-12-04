@@ -25,6 +25,16 @@ Planned on 4 December 2026 with Tom; being built in stages (see "Status"). When 
   - **The conversation lives in IndexedDB**, not sessionStorage (too small once images are in it), and Sign out clears it.
   - **The baseline trigger widens now, not at stage 7:** Claude can change `CSS/` and `JS/` from stage 3, so a change under `CSS/`, `JS/`, `Fonts/` or `Images/` refreshes the baselines at Publish. That means more of the baseline bot's commits on `edits` (the open item under "Risks").
   - **Claude can't start while GitHub works on a save, a publish or a reload:** Send and Continue wait, so Claude's changes never race the files being committed.
+- 4 December 2026: stage 6 built: uploads, `place_upload`, binary working files, their review and Save by blob, and the preview's `blob:` URLs (`how-it-works.md`, "Uploads"). Where it departs from this plan:
+  - **A PDF is placed at the top level**, beside `Tom-White-CV.pdf`, not under `docs/`: the site's `_config.yml` leaves `docs/` out of the build, so a PDF there would never be published.
+  - **The six-day close counts from when the first upload was sent**, not from when the conversation was last used: a `file_id` expires seven days after its upload, however recently it was used.
+  - **Text uploads go inside the message**, not to the Files API: they are at most 200 KB, and inline they are cached with the conversation and kept readable in it.
+  - **Limits:** a PDF over 32 MB is refused at Attach (the Worker takes 32 MB at most, and a PDF is sent whole); `place_upload` refuses a file over 50 MB, as planned.
+  - **HEIC photos are refused**, with a note to export them as JPEG (the risk below): only Safari can decode them, so Claude's copy can't be made elsewhere. They are recognised by their bytes too.
+  - **GPS data in a photo is a warning and a review flag**, not a block, since Tom may mean to publish where a photo was taken. The copy Claude sees is re-encoded, so it carries no metadata.
+  - **Sign out deletes the originals but not the Files API copies:** signed out, the editor can't reach the Worker, so the copies expire after their seven days. New conversation deletes both.
+  - **Placed files' bytes are kept per tab**, as the unsaved edits that name them are, not with the conversation; at start a tab drops its own files no working copy names, and any tab's files left a month.
+  - **After Save, a placed file stays shown from its bytes** for the rest of the tab's life: the preview loads the site as published, which has the file only after Publish. After a reload, it shows as missing there until then.
 
 ## What Tom asked for
 
@@ -231,7 +241,7 @@ Total: about 30 hours of session work. Stage 0 stands alone and can ship first.
 
 - **The baseline bot already commits to `edits` as `github-actions[bot]`.** That isn't Claude and isn't new, but it conflicts with decision 3's aim. The same scratch-branch method would fix it, at about an hour's work. Tom to decide; left as it is until then.
 - **Image bytes:** the same commands on a GitHub Windows runner may produce different bytes from Tom's machine if the ImageMagick or libwebp versions differ. The settings are identical.
-- **iPhone HEIC photos:** browsers other than Safari can't decode HEIC for Claude's copy, and the runner's ImageMagick needs libheif for the original. To check at stage 6; the fallback is to ask for JPEG.
+- **iPhone HEIC photos:** browsers other than Safari can't decode HEIC for Claude's copy, and the runner's ImageMagick needs libheif for the original. Settled at stage 6: refused, with a note to export as JPEG.
 - **Large videos:** GitHub refuses files over 100 MB and warns over 50 MB. The editor refuses uploads over 50 MB for the site and says why.
 - **Office files** are refused for now (above).
 - **Cost:** Fable 5.2 at `max` over many files can cost several dollars a request, and nothing caps it (decision 7). The running total in the panel is the only guard.

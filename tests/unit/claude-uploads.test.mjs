@@ -28,7 +28,12 @@ test("an upload's kind comes from its bytes, not its name", () => {
   assert.equal(upload("notes.md", bytes([0xff, 0xfe, 0x00])).kind, "refused", "not UTF-8");
   assert.match(upload("logo.svg", bytes("<svg/>")).reason, /SVG/);
   assert.match(upload("essay.docx", bytes("PK")).reason, /export it as PDF/);
+  assert.match(upload("IMG_0001.HEIC", bytes([0, 0, 0, 24], "ftypheic")).reason, /export it as JPEG/);
+  assert.match(upload("renamed.jpg", bytes([0, 0, 0, 24], "ftypmif1")).reason, /HEIC/, "known by its bytes too");
   assert.match(upload("big.png", PNG, 101 * 1024 * 1024).reason, /over 100 MB/);
+  // A PDF is sent whole through the Worker, which takes 32 MB at most.
+  assert.equal(upload("slides.pdf", bytes("%PDF-1.7"), 32 * 1024 * 1024).kind, "pdf");
+  assert.match(upload("slides.pdf", bytes("%PDF-1.7"), 32 * 1024 * 1024 + 1).reason, /over 32 MB/);
   assert.match(upload("long.txt", bytes("x"), 201 * 1024).reason, /over 200 KB/);
   assert.equal(upload("app.exe", bytes("MZ")).kind, "refused");
 });
@@ -69,6 +74,9 @@ test("place_upload puts images and videos under Images/ and a PDF at the top lev
   assert.match(placeRefusal("docs/slides.pdf", { kind: "pdf", mediaType: "application/pdf" }), /top level/);
   assert.match(placeRefusal("Images/slides.pdf", { kind: "pdf", mediaType: "application/pdf" }), /top level/);
   assert.match(placeRefusal("docs/notes.md", { kind: "text", mediaType: "text/plain" }), /create/);
+  // Too large for the repository, whatever its name.
+  assert.equal(placeRefusal("Images/clip.mp4", { kind: "video", mediaType: "video/mp4", size: 50 * 1024 * 1024 }), null);
+  assert.match(placeRefusal("Images/clip.mp4", { kind: "video", mediaType: "video/mp4", size: 50 * 1024 * 1024 + 1 }), /over 50 MB/);
 });
 
 test("each upload is named in Tom's message with what Claude sees of it", () => {
