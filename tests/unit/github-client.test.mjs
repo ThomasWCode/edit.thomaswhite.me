@@ -175,6 +175,13 @@ test("blobs are read as base64 JSON from api.github.com and decoded as strict UT
   await assert.rejects(client.getBlobText("b3"), (error) => error.code === "unexpected");
 });
 
+test("a binary blob comes back as one line of base64, with its size", async () => {
+  const bytes = [0x52, 0x49, 0x46, 0x46, 0xff, 0x00, 0x10];
+  const content = Buffer.from(bytes).toString("base64").replace(/(.{4})/g, "$1\n");
+  const { client } = setup([json(200, { sha: "i1", encoding: "base64", size: bytes.length, content })]);
+  assert.deepEqual(await client.getBlobBase64("i1"), { data: Buffer.from(bytes).toString("base64"), bytes: 7 });
+});
+
 test("pull request, checks, workflow and merge calls use the target's branch names", async () => {
   const { client, calls } = setup([
     json(200, [{ number: 7 }]),

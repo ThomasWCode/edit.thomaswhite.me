@@ -22,6 +22,16 @@ export function readOnlyReason(target, path) {
   return "This page only redirects to another address.";
 }
 
+// How the editor opens a file: "page" (the preview), "markdown" (the Record
+// and the blog sources) or "text" (anything else Ask Claude changed, such as
+// CSS, JavaScript or the page manifest: a plain text box).
+export function fileKind(target, path) {
+  if (isPublishedHtml(path)) return "page";
+  const { record, blogSources } = target.markdown;
+  if (path === record || (path.startsWith(blogSources) && path.endsWith(".md") && path !== `${blogSources}README.md`)) return "markdown";
+  return "text";
+}
+
 // Markdown files the editor opens as plain text: the record and the blog sources.
 export function markdownFiles(target, paths) {
   const { record, blogSources } = target.markdown;

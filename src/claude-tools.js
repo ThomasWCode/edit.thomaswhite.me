@@ -17,7 +17,7 @@
 // the conversation stays valid.
 
 import { isPrivatePath } from "./describe.js";
-import { isPublishedHtml, readOnlyReason } from "./site-files.js";
+import { fileKind, isPublishedHtml, readOnlyReason } from "./site-files.js";
 
 export const PAGE_MANIFEST = "tests/support/page-manifest.mjs";
 const TEXT_FOLDERS = [
@@ -100,10 +100,7 @@ export function normalisePath(raw) {
 // Whether Claude may write `path`: { private, newPage } or a ToolError.
 export function writeScope(target, path, exists) {
   if (target.lockedFiles.includes(path)) throw new ToolError(`${path} is read-only. ${readOnlyReason(target, path)}`);
-  const { record, blogSources } = target.markdown;
-  if (path === record || (path.startsWith(blogSources) && path.endsWith(".md") && path !== `${blogSources}README.md`)) {
-    return { private: true, newPage: false };
-  }
+  if (fileKind(target, path) === "markdown") return { private: true, newPage: false };
   if (path === PAGE_MANIFEST) return { private: false, newPage: false };
   if (TEXT_FOLDERS.some(({ folder, extension }) => path.startsWith(folder) && path.endsWith(extension))) {
     return { private: false, newPage: false };

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createToolRunner, normalisePath, PAGE_MANIFEST, TOOLS } from "../../src/claude-tools.js";
 import { targets } from "../../src/config.js";
+import { fileKind } from "../../src/site-files.js";
 
 const target = targets.preview;
 
@@ -160,6 +161,16 @@ test("writes stay inside the scope: pages, CSS, JS, the Record, blog sources and
     assert.equal(result.is_error, true, path);
   }
   assert.deepEqual(space.writes, allowed.map(([path]) => path));
+});
+
+test("each file opens as a page, Markdown or plain text", () => {
+  assert.equal(fileKind(target, "index.html"), "page");
+  assert.equal(fileKind(target, "blog/a-post.html"), "page");
+  assert.equal(fileKind(target, "docs/record.md"), "markdown");
+  assert.equal(fileKind(target, "docs/blog-sources/a-post.md"), "markdown");
+  assert.equal(fileKind(target, "docs/blog-sources/README.md"), "text");
+  assert.equal(fileKind(target, "CSS/site.css"), "text");
+  assert.equal(fileKind(target, PAGE_MANIFEST), "text");
 });
 
 test("a change to a private file is flagged for its own alert and review", async () => {

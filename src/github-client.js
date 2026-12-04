@@ -147,6 +147,15 @@ export function createGitHubClient({ target, fetch, getAccessToken, now = () => 
       return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
     },
 
+    // A binary file (an image for Ask Claude's view_image) as base64, with its size.
+    async getBlobBase64(sha) {
+      const blob = await json("GET", `${repo}/git/blobs/${sha}`);
+      if (blob.encoding !== "base64") {
+        throw new GitHubError({ status: 200, code: "unexpected", message: `The file came back as ${blob.encoding}, not base64.` });
+      }
+      return { data: blob.content.replace(/\s/g, ""), bytes: blob.size };
+    },
+
     async createBranch(branch, sha) {
       try {
         await json("POST", `${repo}/git/refs`, { body: { ref: `refs/heads/${branch}`, sha } });
