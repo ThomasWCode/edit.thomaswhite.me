@@ -903,6 +903,8 @@ test("Ask Claude widens from its left edge, by dragging or the keys, keeps its w
   await page.locator("#files-toggle").click();
   await expect.poll(() => width(claude)).toBe(1366 - sidebar - 320);
   expect(await width(page.locator("#page-frame"))).toBeGreaterThanOrEqual(320 - 2);
+  // A click on the edge that doesn't move keeps the width chosen.
+  await handle.click();
   await page.locator("#files-toggle").click();
   await expect.poll(() => width(claude)).toBe(1366 - 320);
   await page.locator("#files-toggle").click();

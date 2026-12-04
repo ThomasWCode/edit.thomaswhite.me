@@ -647,7 +647,7 @@ h3 {
   display: none;
 }
 
-/* Ask Claude's own width beside the page (setClaudeWidth() in app.js). */
+/* Ask Claude's own width beside the page (showClaudeWidth() in app.js). */
 .app[data-claude-panel="open"] {
   --panel-width: var(--claude-width, 21rem);
 }

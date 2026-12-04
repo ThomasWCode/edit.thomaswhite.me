@@ -2506,18 +2506,21 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
       event.preventDefault();
       handle.setPointerCapture(event.pointerId);
       // The edge moves as far as the pointer does, wherever on it Tom took hold.
-      dragging = { id: event.pointerId, x: event.clientX, width: root.getBoundingClientRect().width };
+      dragging = { id: event.pointerId, x: event.clientX, width: root.getBoundingClientRect().width, moved: false };
       document.body.classList.add("is-resizing");
     });
     handle.addEventListener("pointermove", (event) => {
-      if (dragging?.id !== event.pointerId) return;
+      if (dragging?.id !== event.pointerId || event.clientX === dragging.x) return;
+      dragging.moved = true;
       setClaudeWidth(dragging.width + dragging.x - event.clientX);
     });
     const finish = (event) => {
       if (dragging?.id !== event.pointerId) return;
+      const { moved } = dragging;
       dragging = null;
       document.body.classList.remove("is-resizing");
-      setClaudeWidth(claudeWidth, { save: true });
+      // A click that didn't move leaves the width chosen as it was.
+      if (moved) setClaudeWidth(claudeWidth, { save: true });
     };
     handle.addEventListener("pointerup", finish);
     handle.addEventListener("pointercancel", finish);
