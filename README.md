@@ -7,7 +7,7 @@ The editor targets the preview site (`new.thomaswhite.me`, repository `ThomasWCo
 - How it works: [`docs/how-it-works.md`](docs/how-it-works.md)
 - Setup, live checks and upkeep: [`docs/setup.md`](docs/setup.md)
 - The approved plan and where the build departs from it: [`docs/plan.md`](docs/plan.md)
-- Planned, not built: Ask Claude, and the AI suggestions moving to Claude Sonnet 5.5: [`docs/ask-claude-plan.md`](docs/ask-claude-plan.md)
+- Ask Claude (being built; the AI suggestions already run on Claude Sonnet 5.5): [`docs/ask-claude-plan.md`](docs/ask-claude-plan.md)
 - Rules for working on this repository: [`AGENTS.md`](AGENTS.md)
 
 ## Commands
