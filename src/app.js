@@ -40,7 +40,7 @@ import { newPostSource, normaliseMarkdown, recordSlugs } from "./markdown-files.
 import { attribute, blockText, buildPageModel, collapse, EDITOR_DRAFT_KINDS, pageTitle, previousElementSibling, textOf } from "./page-model.js";
 import { createPreview } from "./preview.js";
 import { BusyError, createPublishFlow, SaveConflictError } from "./publish-flow.js";
-import { fallbackLabel, isPublishedHtml, labelFromTitle, liveUrl, markdownFiles, readOnlyReason, sortPages } from "./site-files.js";
+import { fallbackLabel, fileKind, isPublishedHtml, labelFromTitle, liveUrl, markdownFiles, readOnlyReason, sortPages } from "./site-files.js";
 import { addAfter, removalInfo, removeBlock } from "./structure.js";
 import { createWorkingStore } from "./working-store.js";
 
@@ -150,7 +150,7 @@ export function createApp({ target, client, user, onSignedOut, suggest = null })
       path,
       kind,
       loadedSha: sha ?? null,
-      label: kind === "page" ? fallbackLabel(path) : markdownLabel(path),
+      label: kind === "page" ? fallbackLabel(path) : kind === "markdown" ? markdownLabel(path) : path,
       status: "unloaded",
       loading: null,
       original: null,
@@ -162,6 +162,8 @@ export function createApp({ target, client, user, onSignedOut, suggest = null })
       stale: null,
       isNew: false,
       error: null,
+      // Before Claude's first change, while it waits for Tom's review: { working, log }.
+      claude: null,
     };
   }
 
@@ -189,8 +191,12 @@ export function createApp({ target, client, user, onSignedOut, suggest = null })
     for (const path of store.paths()) {
       const record = store.load(path);
       if (next.has(path) || !record) continue;
+      if (files.has(path) && !record.isNew) {
+        keep(path, "text");
+        continue;
+      }
       if (record.isNew) {
-        const entry = entries.get(path) || makeEntry(path, "markdown", null);
+        const entry = entries.get(path) || makeEntry(path, fileKind(target, path), null);
         entry.isNew = true;
         next.set(path, entry);
       } else {
@@ -260,6 +266,7 @@ export function createApp({ target, client, user, onSignedOut, suggest = null })
       entry.working = record.working;
       entry.log = Array.isArray(record.log) ? record.log : [];
       entry.stale = aside.length ? aside : null;
+      entry.claude = record.claude && typeof record.claude.working === "string" ? record.claude : null;
       if (record.isNew) entry.isNew = true;
       if (entry.kind === "page") {
         try {
@@ -277,11 +284,11 @@ export function createApp({ target, client, user, onSignedOut, suggest = null })
   }
 
   function storedRecord(entry, working = entry.working) {
-    return { loadedSha: entry.loadedSha, original: entry.original, working, log: entry.log, isNew: entry.isNew, stale: entry.stale };
+    return { loadedSha: entry.loadedSha, original: entry.original, working, log: entry.log, isNew: entry.isNew, stale: entry.stale, claude: entry.claude };
   }
 
   function persist(entry) {
-    if (isDirty(entry) || entry.stale) store.save(entry.path, storedRecord(entry));
+    if (isDirty(entry) || entry.stale || entry.claude) store.save(entry.path, storedRecord(entry));
     else store.remove(entry.path);
   }
 
@@ -849,9 +856,10 @@ export function createApp({ target, client, user, onSignedOut, suggest = null })
   // The Markdown box into its file, and into sessionStorage at once: typing
   // otherwise reaches it only after a pause (the box's input handler).
   let markdownTimer = null;
+  // The text box (Markdown and other text files) into its file.
   function syncMarkdown() {
     const entry = current();
-    if (!entry || entry.kind !== "markdown" || entry.status !== "ready") return;
+    if (!entry || entry.kind === "page" || entry.status !== "ready") return;
     const value = $("markdown-editor").value;
     if (value !== entry.working) {
       pushUndo(entry);
@@ -860,6 +868,111 @@ export function createApp({ target, client, user, onSignedOut, suggest = null })
     clearTimeout(markdownTimer);
     persist(entry);
   }
+
+  // ---- Ask Claude's workspace ---------------------------------------------------------
+  //
+  // What claude-tools.js reads and writes: the working copies, Tom's unsaved
+  // edits included. Reading a file that isn't open fetches its text from
+  // GitHub (kept by SHA) without adding it to the file list; only a change
+  // does that. Every change Claude makes goes through applyClaudeChange().
+
+  const blobTexts = new Map();
+
+  function claudePaths() {
+    const paths = new Set(flow.state.files.keys());
+    for (const entry of entries.values()) if (entry.isNew && entry.status !== "gone") paths.add(entry.path);
+    return [...paths];
+  }
+
+  async function claudeReadText(path) {
+    const entry = entries.get(path);
+    if (entry && entry.status !== "gone") {
+      await ensureLoaded(entry);
+      if (entry.status === "error") throw entry.error;
+      if (entry === current()) {
+        preview.finishEditing();
+        syncMarkdown();
+      }
+      return entry.working;
+    }
+    const sha = flow.state.files.get(path);
+    if (!sha) return null;
+    if (!blobTexts.has(sha)) blobTexts.set(sha, await client.getBlobText(sha));
+    return blobTexts.get(sha);
+  }
+
+  async function claudeReadImage(path) {
+    const sha = flow.state.files.get(path);
+    if (!sha) throw new Error(`${path} isn't on GitHub yet.`);
+    return client.getBlobBase64(sha);
+  }
+
+  // A change by Claude: the file's text before Claude's first change waits in
+  // `entry.claude` (kept in sessionStorage with the edits) until Tom accepts or
+  // rejects it. Undo takes back Claude's changes one at a time, as it does
+  // Tom's. A live element with a new version waiting stays as it is, as when
+  // typing; the refusal goes back to Claude as the tool's error.
+  async function applyClaudeChange(path, text) {
+    preview.finishEditing();
+    syncMarkdown();
+    let entry = entries.get(path);
+    if (!entry || entry.status === "gone") {
+      const sha = flow.state.files.get(path) ?? null;
+      entry = makeEntry(path, fileKind(target, path), sha);
+      entry.isNew = sha === null;
+      entries.set(path, entry);
+    }
+    await ensureLoaded(entry);
+    if (entry.status !== "ready") throw new Error(`${path} couldn't be loaded: ${describeError(entry.error, target)}`);
+    let model = null;
+    if (entry.kind === "page") {
+      model = buildModel(entry, text);
+      refuseWaitingChange(entry.model, model);
+    }
+    if (!entry.claude) entry.claude = { working: entry.working, log: entry.log.map((item) => ({ ...item })) };
+    pushUndo(entry);
+    entry.working = text;
+    if (model) entry.model = model;
+    generation += 1;
+    recordAction(entry, "Changed by Claude", { reshaped: true, byClaude: true });
+    if (entry === current()) {
+      if (entry.kind === "page") await preview.render(entry.model);
+      else $("markdown-editor").value = entry.working;
+    }
+    afterChange(entry);
+  }
+
+  // The checks over the files Claude has changed, as run_checks reports them.
+  async function claudeChecks() {
+    await prefetchAll();
+    const context = checkContext();
+    const findings = [];
+    const changed = [...entries.values()].filter((entry) => entry.claude && entry.status === "ready");
+    for (const entry of changed) {
+      if (entry.kind === "page") {
+        for (const finding of checkPage(entry.model, entry.originalModel, context)) {
+          findings.push({ path: entry.path, level: finding.level, message: finding.line ? `line ${finding.line}: ${finding.message}` : finding.message });
+        }
+      } else if (!entry.working.trim()) {
+        findings.push({ path: entry.path, level: "block", message: "This file is empty." });
+      }
+    }
+    if (changed.some((entry) => entry.kind === "page")) {
+      const models = pageEntries().filter((entry) => entry.status === "ready").map((entry) => entry.model);
+      for (const finding of checkSite(models, { slugs: recordSlugsNow() })) {
+        findings.push({ path: finding.path || "the site", level: finding.level, message: finding.message });
+      }
+    }
+    return findings;
+  }
+
+  const claudeWorkspace = {
+    paths: claudePaths,
+    readText: claudeReadText,
+    writeText: applyClaudeChange,
+    readImage: claudeReadImage,
+    runChecks: claudeChecks,
+  };
 
   // ---- Checks and Save -------------------------------------------------------------
 
@@ -1204,7 +1317,7 @@ export function createApp({ target, client, user, onSignedOut, suggest = null })
       if (entry && entry.kind === "page") preview.setChangedKeys(changedKeys(entry));
       // The box is reset to the text saved only if nothing was typed in it since.
       const saved = changes.find((change) => change.entry === entry);
-      if (entry && entry.kind === "markdown" && saved && $("markdown-editor").value === saved.working) $("markdown-editor").value = entry.working;
+      if (entry && entry.kind !== "page" && saved && $("markdown-editor").value === saved.working) $("markdown-editor").value = entry.working;
       renderFileList();
       renderPanel();
       renderTopbar();
@@ -1663,10 +1776,19 @@ export function createApp({ target, client, user, onSignedOut, suggest = null })
   }
 
   function renderFileList() {
-    const lists = { page: $("page-list"), record: $("record-list"), blog: $("blog-source-list"), gone: $("gone-list") };
+    const lists = { page: $("page-list"), record: $("record-list"), blog: $("blog-source-list"), other: $("other-list"), gone: $("gone-list") };
     for (const list of Object.values(lists)) list.replaceChildren();
     for (const entry of entries.values()) {
-      const list = entry.status === "gone" ? lists.gone : entry.kind === "page" ? lists.page : entry.path === target.markdown.record ? lists.record : lists.blog;
+      const list =
+        entry.status === "gone"
+          ? lists.gone
+          : entry.kind === "page"
+            ? lists.page
+            : entry.kind === "text"
+              ? lists.other
+              : entry.path === target.markdown.record
+                ? lists.record
+                : lists.blog;
       const badges = [];
       if (isDirty(entry)) badges.push(h("span", { class: "file-badge file-badge--changed", title: "Unsaved changes" }, "edited"));
       if (entry.status === "gone") badges.push(h("span", { class: "file-badge file-badge--changed", title: "Unsaved edits kept aside" }, "kept"));
@@ -1696,6 +1818,8 @@ export function createApp({ target, client, user, onSignedOut, suggest = null })
     if (!lists.blog.children.length) lists.blog.append(h("li", { class: "small" }, "No blog sources yet."));
     lists.gone.hidden = !lists.gone.children.length;
     $("gone-heading").hidden = lists.gone.hidden;
+    lists.other.hidden = !lists.other.children.length;
+    $("other-heading").hidden = lists.other.hidden;
   }
 
   function renderStageBar() {
@@ -1724,9 +1848,9 @@ export function createApp({ target, client, user, onSignedOut, suggest = null })
       return;
     }
     if (!entry || entry.status !== "ready") return;
-    if (entry.kind === "markdown") {
+    if (entry.kind !== "page") {
       if (entry.stale) panel.append(staleNotice(entry));
-      panel.append(markdownPanel(entry));
+      panel.append(entry.kind === "markdown" ? markdownPanel(entry) : textPanel(entry));
       return;
     }
     const model = entry.model;
@@ -2060,6 +2184,15 @@ export function createApp({ target, client, user, onSignedOut, suggest = null })
     return section;
   }
 
+  // A file outside the pages and Markdown (CSS, JavaScript, the page
+  // manifest): listed once Ask Claude has changed it.
+  function textPanel(entry) {
+    const section = h("section", { class: "panel-section" }, h("h2", {}, entry.path));
+    section.append(h("p", {}, "Plain text, saved exactly as it is here. Check the preview of a page that uses it before saving."));
+    if (entry.isNew) section.append(h("p", { class: "notice" }, "New file: it's created on GitHub when you save."));
+    return section;
+  }
+
   function thisMonth() {
     const now = new Date();
     return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
@@ -2140,7 +2273,7 @@ export function createApp({ target, client, user, onSignedOut, suggest = null })
     const editor = $("markdown-editor");
     editor.oninput = () => {
       const entry = current();
-      if (!entry || entry.kind !== "markdown" || entry.status !== "ready") return;
+      if (!entry || entry.kind === "page" || entry.status !== "ready") return;
       clearTimeout(markdownTimer);
       entry.working = editor.value;
       renderTopbar();
@@ -2213,6 +2346,8 @@ export function createApp({ target, client, user, onSignedOut, suggest = null })
     stop() {
       clearInterval(pollTimer);
     },
+    // Ask Claude's panel runs its tools against this.
+    claudeWorkspace,
     // Used by tests and the mock's panel.
     get current() {
       return current();
