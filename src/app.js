@@ -41,6 +41,7 @@ import { bytesToBase64, GitHubError } from "./github-client.js";
 import { newPostSource, normaliseMarkdown, recordSlugs } from "./markdown-files.js";
 import { attribute, blockText, buildPageModel, collapse, EDITOR_DRAFT_KINDS, pageTitle, previousElementSibling, textOf } from "./page-model.js";
 import { createPreview } from "./preview.js";
+import { createMediaFlow, MediaError } from "./media-flow.js";
 import { BusyError, createPublishFlow, SaveConflictError } from "./publish-flow.js";
 import { fallbackLabel, fileKind, isPublishedHtml, labelFromTitle, liveUrl, markdownFiles, movesBaselines, readOnlyReason, sortPages } from "./site-files.js";
 import { addAfter, removalInfo, removeBlock } from "./structure.js";
@@ -122,6 +123,21 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
       renderTopbar();
       if (publishDialogOpen) renderPublishDialog();
     },
+  });
+
+  // Prepare media (media-flow.js): its waits end early at Stop.
+  const media = createMediaFlow({
+    client,
+    target,
+    now: () => Date.now(),
+    sleep: (ms, signal) =>
+      new Promise((resolve) => {
+        const timer = setTimeout(resolve, ms);
+        signal?.addEventListener("abort", () => {
+          clearTimeout(timer);
+          resolve();
+        }, { once: true });
+      }),
   });
 
   const preview = createPreview({
@@ -261,8 +277,9 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
         }
         restoreFromStore(entry);
         // A placed file whose bytes are gone (IndexedDB unavailable, then a
-        // reload) can't be saved: an error, which Discard clears.
-        if (entry.kind === "binary" && !(await binaryOf(entry))) throw new Error(`${entry.path}'s bytes weren't kept over the reload: discard it and ask Claude to place it again.`);
+        // reload) can't be saved: an error, which Discard clears. One already
+        // on GitHub as a blob (binary.sha) needs no bytes here.
+        if (entry.kind === "binary" && !entry.binary.sha && !(await binaryOf(entry))) throw new Error(`${entry.path}'s bytes weren't kept over the reload: discard it and ask Claude to place it again.`);
         entry.status = "ready";
       } catch (error) {
         if (error instanceof SignedOutError) throw error;
@@ -1034,15 +1051,27 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
     return { mediaType: shown.mediaType, data: bytesToBase64(bytes), bytes: bytes.length, width: shown.width, height: shown.height, scaled: shown.scaled };
   }
 
-  // ---- Binary working files (place_upload) ----------------------------------------
+  // ---- Binary working files (place_upload, prepare_media) ------------------------
   //
   // Always new files, their bytes in the file store until Save, Reject or
-  // Discard; a blob: URL per file shows them in the stage and the preview.
+  // Discard; a blob: URL per file shows them in the stage and the preview. A
+  // file already on GitHub as a blob (binary.sha: one Prepare media made, or
+  // a placed file sent to it) is saved by that SHA, and its bytes are read
+  // from GitHub when the tab doesn't keep them.
 
   const binaryUrls = new Map();
+  const fetchedBinaries = new Map();
 
   async function binaryOf(entry) {
-    return files ? files.working.get(entry.path) : null;
+    const kept = files ? await files.working.get(entry.path) : null;
+    const sha = entry.binary?.sha;
+    if (kept || !sha) return kept;
+    if (!fetchedBinaries.has(sha)) {
+      const { data } = await client.getBlobBase64(sha);
+      const bytes = Uint8Array.from(atob(data), (character) => character.charCodeAt(0));
+      fetchedBinaries.set(sha, { blob: new Blob([bytes], { type: entry.binary.mediaType }) });
+    }
+    return fetchedBinaries.get(sha);
   }
 
   // A saved file keeps its blob: URL for the tab: the preview loads the site
@@ -1052,6 +1081,7 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
     if (url && !keepUrl) {
       URL.revokeObjectURL(url);
       binaryUrls.delete(path);
+      fetchedBinaries.delete(entries.get(path)?.binary?.sha);
     }
     files?.working.remove(path);
   }
@@ -1076,15 +1106,17 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
     return binaryUrls.get(entry.path);
   }
 
+  const sizeText = (size) => (size >= 1024 * 1024 ? `${(size / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(size / 1024))} KB`);
+
   function binarySummary(entry) {
     const { mediaType, size, width, height } = entry.binary;
-    const bytes = size >= 1024 * 1024 ? `${(size / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(size / 1024))} KB`;
-    return [mediaType, width && height ? `${width}×${height}` : null, bytes].filter(Boolean).join(", ");
+    return [mediaType, width && height ? `${width}×${height}` : null, sizeText(size)].filter(Boolean).join(", ");
   }
 
-  // The image or video itself, or null (a PDF, or bytes not kept).
+  // The image or video itself, or null (a PDF, bytes not kept, or bytes on
+  // GitHub that couldn't be fetched: the file can still be reviewed).
   async function binaryMedia(entry) {
-    const url = await binaryUrl(entry);
+    const url = await binaryUrl(entry).catch(() => null);
     const { mediaType } = entry.binary;
     if (!url) return null;
     if (mediaType.startsWith("image/")) return h("img", { class: "binary-media", src: url, alt: `${entry.path} as Claude placed it` });
@@ -1122,6 +1154,118 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
     if (shown && shown.kind === "page" && shown.status === "ready") await preview.render(shown.model);
     afterChange(entry);
     if (!kept) toast(`${path} is kept for this tab only: the browser's storage refused it, so a reload loses it.`, "warning");
+  }
+
+  // prepare_media: a file the site's workflow made, already on GitHub as the
+  // blob `sha`, as a new binary working file waiting for review. The same
+  // bytes already there (on GitHub, or from an earlier request) are left as
+  // they are: "unchanged". Different bytes are never put over a file.
+  async function placeMade(path, { sha, mediaType, size, width = null, height = null }) {
+    const existing = entries.get(path);
+    if (existing && existing.status === "gone") throw new Error(`${path} has unsaved edits kept aside under “No longer on GitHub”: ask Tom to discard them first.`);
+    if (existing) {
+      if (existing.kind === "binary" && existing.binary.sha === sha) return "unchanged";
+      throw new Error(`${path} already has unsaved changes with other bytes: ask Tom to reject or discard them first.`);
+    }
+    const onGitHub = flow.state.files.get(path);
+    if (onGitHub === sha) return "unchanged";
+    if (onGitHub) throw new Error(`${path} is already on GitHub with other bytes, and the editor won't replace it: Tom can delete it first if it should be made again.`);
+    const entry = makeEntry(path, "binary", null);
+    Object.assign(entry, { isNew: true, status: "ready", original: "", working: "", binary: { mediaType, size, width, height, location: false, sha } });
+    entry.claude = { working: "", log: [], created: true, undoDepth: 0 };
+    entries.set(path, entry);
+    // Its bytes only show it in the preview: a failed fetch leaves the file
+    // made all the same, shown once they come (at the next start, or on opening it).
+    await binaryUrl(entry).catch(() => null);
+    pushUndo(entry);
+    recordAction(entry, "Made by Prepare media", { reshaped: true, byClaude: true });
+    afterChange(entry);
+    return "placed";
+  }
+
+  // prepare_media: web copies of images and videos, made by the site's
+  // Prepare media workflow (media-flow.js). Nothing goes to GitHub until Tom
+  // agrees (decision 9 in docs/ask-claude-plan.md); a placed file's bytes go
+  // then, as a blob it is saved by later. The files made wait for review as
+  // new files. Returns each with what became of it.
+  async function prepareMedia(items, { signal = null, onStatus = () => {} } = {}) {
+    const sources = [];
+    for (const { source: path } of items) {
+      const entry = entries.get(path);
+      if (entry && entry.status === "gone") throw new MediaError(`${path} has unsaved edits kept aside under “No longer on GitHub”: ask Tom to discard them first.`);
+      if (entry && entry.kind === "binary" && entry.isNew) {
+        if (entry.status !== "ready") throw new MediaError(`${path}'s bytes weren't kept: ask Tom to discard it, then place the upload again.`);
+        sources.push({ path, entry });
+      } else if (flow.state.files.has(path)) sources.push({ path, sha: flow.state.files.get(path) });
+      else throw new MediaError(`There is no file ${path}: put the upload there with place_upload first.`);
+    }
+    if (!(await confirmMedia(sources, signal))) {
+      if (signal?.aborted) throw new DOMException("Stopped.", "AbortError");
+      throw new MediaError("Tom declined to send the files to GitHub, so nothing was sent and nothing was made. Ask him before trying again.");
+    }
+    // A placed source goes as a blob. Its file keeps the SHA (Save then sends
+    // it by SHA) only once the request's commit on editor-media names it: a
+    // blob no commit references may be pruned.
+    const blobbed = [];
+    for (const source of sources) {
+      if (source.sha) continue;
+      const { entry } = source;
+      if (entry.binary.sha) {
+        source.sha = entry.binary.sha;
+        continue;
+      }
+      const kept = await binaryOf(entry);
+      if (!kept) throw new MediaError(`${source.path}'s bytes weren't kept: ask Tom to discard it, then place the upload again.`);
+      source.sha = await client.createBlob(bytesToBase64(new Uint8Array(await kept.blob.arrayBuffer())));
+      blobbed.push(source);
+    }
+    const { outputs, url } = await media.request({ sources: sources.map(({ path, sha }) => ({ path, sha })), items, onStatus, signal });
+    for (const { path, entry, sha } of blobbed) {
+      // Unless Tom discarded or rejected it meanwhile.
+      if (entries.get(path) !== entry) continue;
+      entry.binary.sha = sha;
+      persist(entry);
+    }
+    const results = [];
+    for (const output of outputs) {
+      try {
+        results.push({ ...output, status: await placeMade(output.path, { sha: output.sha, mediaType: output.mediaType, size: output.bytes, width: output.width, height: output.height }) });
+      } catch (error) {
+        results.push({ ...output, status: "refused", reason: error.message });
+      }
+    }
+    return { outputs: results, url };
+  }
+
+  // Decision 9: each request is Tom's to send. The dialog lists the files
+  // with their sizes and any GPS data; Stop closes it.
+  function confirmMedia(sources, signal) {
+    const rows = sources.map(({ path, entry }) =>
+      h(
+        "li",
+        {},
+        h("code", {}, path),
+        entry ? ` · ${sizeText(entry.binary.size)}, placed by Claude, not yet saved` : " · already on GitHub",
+        entry?.binary.location ? h("strong", { class: "media-location" }, " · holds GPS location data, which this would make readable on GitHub") : null,
+      ),
+    );
+    return openDialog($("confirm-dialog"), {
+      title: `Send ${sources.length === 1 ? "this file" : `these ${sources.length} files`} to Prepare media?`,
+      body: (close) => {
+        signal?.addEventListener("abort", () => close(false), { once: true });
+        return h(
+          "div",
+          {},
+          h("p", {}, "Claude asks the site's Prepare media workflow for web copies (WebP images, an H.264 video and its poster). The files below go, as your commit, to the editor-media branch on GitHub: never merged, but readable by anyone who can read the repository."),
+          h("ul", { class: "media-sources" }, rows),
+          h("p", { class: "small" }, "The copies made carry no metadata, and wait for your review like Claude's other changes. Nothing is published until you save and publish."),
+        );
+      },
+      actions: [
+        { label: "Don't send", value: false },
+        { label: `Send ${sources.length === 1 ? "it" : "them"}`, value: true, kind: "primary" },
+      ],
+    }).then((value) => value === true);
   }
 
   // A change by Claude: the file's text before Claude's first change waits in
@@ -1220,6 +1364,7 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
     runChecks: claudeChecks,
     // The panel adds upload(id) and placeUpload(id, path) over this.
     placeBinary,
+    prepareMedia,
   };
 
   // ---- Checks and Save -------------------------------------------------------------
@@ -1589,6 +1734,10 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
       for (const { entry, path, text, loadedSha } of changes) {
         if (entry.kind !== "binary") {
           sent.push({ path, text, loadedSha });
+          continue;
+        }
+        if (entry.binary.sha) {
+          sent.push({ path, sha: entry.binary.sha, loadedSha });
           continue;
         }
         const kept = await binaryOf(entry);

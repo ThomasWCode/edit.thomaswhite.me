@@ -36,6 +36,14 @@ Planned on 4 December 2026 with Tom; being built in stages (see "Status"). When 
   - **Sign out deletes the originals but not the Files API copies:** signed out, the editor can't reach the Worker, so the copies expire after their seven days. New conversation deletes both.
   - **Placed files' bytes are kept per tab**, as the unsaved edits that name them are, not with the conversation; at start a tab drops its own files no working copy names, and any tab's files left a month.
   - **After Save, a placed file stays shown from its bytes** for the rest of the tab's life: the preview loads the site as published, which has the file only after Publish. After a reload, it shows as missing there until then.
+- 4 December 2026: stage 7 built: the site's Prepare media workflow (its pull request #66, merged), and `prepare_media` with Tom's dialog before anything is sent (decision 9; `how-it-works.md`, "Prepare media"). A live run on the preview repository made two WebP copies of an image and a video's H.264 copy with two posters: 85 seconds of job time on `windows-latest`, two Windows minutes once rounded up (four in Actions-minute terms on a private repository, none while it is public). Where it departs from this plan:
+  - **`editor-media` only ever moves forward:** it is never reset, so the editor force-updates no ref at all. Each request adds a commit, so the branch grows by the media made; a clean-up, if it ever matters, is a manual reset when no tab has unsaved media.
+  - **The run is found by its name**, "Prepare media for <commit>" (the workflow's `run-name`), not by an ID: a dispatch returns none.
+  - **Only the derivatives come back by SHA.** The original is already a placed file (from `place_upload`); its bytes become a blob when Tom agrees, and Save reuses that blob.
+  - **Tom's agreement is a dialog for each call**, listing the files, their sizes and any GPS data (decision 9), not a setting in the panel.
+  - **The target matters:** the workflow is on the preview repository only. Before `active` switches to `"main"`, the main site repository needs it too (the risk below), or `prepare_media` fails there with the workflow missing.
+  - **The fake GitHub** makes stand-in bytes and caps a video's copy at 1,280 pixels whatever its source, as it can't read the source's size; the live run settled the real sizes.
+- 4 December 2026: one of stage 8's open questions settled by reading the vendored SDK: `client.files.upload` (the stable Files API, which the panel uses) sends no `anthropic-beta` header, so the Worker's beta allowlist never refuses an upload. The rest of stage 8's checks need a live run with Tom.
 
 ## What Tom asked for
 

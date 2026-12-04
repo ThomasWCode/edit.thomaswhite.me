@@ -64,7 +64,7 @@ test("Ask Claude changes a page with its tools, shows the cost, and keeps the co
   expect(first.headers.get("x-api-key")).toBeNull();
   expect(first.body).toMatchObject({ model: "claude-opus-5-5", output_config: { effort: "medium" }, thinking: { type: "adaptive", display: "summarized" } });
   expect(first.body.system).toMatch(/^You are editing Tom White's personal website/);
-  expect(first.body.tools.map((tool) => tool.name)).toEqual(["str_replace_based_edit_tool", "search_site", "run_checks", "view_image", "place_upload"]);
+  expect(first.body.tools.map((tool) => tool.name)).toEqual(["str_replace_based_edit_tool", "search_site", "run_checks", "view_image", "place_upload", "prepare_media"]);
   expect(first.body.messages).toEqual([
     { role: "user", content: [{ type: "text", text: "(Tom has index.html open in the editor.)\nMake the last line of the intro shorter." }] },
   ]);
@@ -587,6 +587,144 @@ test("view_image shows a placed image larger than Claude may see scaled down, as
   // The placed file itself keeps every pixel.
   await page.locator("#other-list .file-link").click();
   await expect.poll(() => page.locator("#binary-view .binary-media").evaluate((element) => element.naturalWidth)).toBe(3000);
+});
+
+// Claude places an upload, then asks Prepare media for its web copies.
+const mediaTurns = (done) => [
+  { content: [{ type: "tool_use", id: "toolu_1", name: "place_upload", input: { upload: "u1", path: "Images/talk.png" } }], stop_reason: "tool_use" },
+  { content: [{ type: "tool_use", id: "toolu_2", name: "prepare_media", input: { items: [{ source: "Images/talk.png", widths: [960, 480] }] } }], stop_reason: "tool_use" },
+  { content: [{ type: "text", text: done }], stop_reason: "end_turn" },
+];
+const mediaResult = (anthropic) => anthropic.requests.at(-1).body.messages.at(-1).content.find((block) => block.type === "tool_result");
+
+test("Prepare media, once Tom agrees: the placed original goes to editor-media, and the copies wait for review and are saved as Tom's", async ({ page }) => {
+  test.slow();
+  const fake = await createFake();
+  const anthropic = createFakeAnthropic({ turns: mediaTurns("Made the web copies.") });
+  await openEditor(page, fake, { beforeLoad: (page) => routeClaude(page, anthropic) });
+  const png = await squarePng(page, 40);
+  await page.locator("#claude-button").click();
+  await page.locator(".claude-picker").setInputFiles({ name: "talk.png", mimeType: "image/png", buffer: png });
+  await send(page, "Put this on the site with its web copies.");
+
+  // Nothing leaves before Tom says so.
+  const dialog = page.locator("#confirm-dialog");
+  await expect(dialog).toContainText("Send this file to Prepare media?");
+  await expect(dialog.locator(".media-sources li")).toHaveText([/^Images\/talk\.png · .*placed by Claude, not yet saved$/]);
+  expect(fake.head("editor-media")).toBeNull();
+  await dialog.locator(".dialog-actions button", { hasText: "Send it" }).click();
+  await expect(page.locator(".claude-item--assistant .claude-text").last()).toHaveText("Made the web copies.", { timeout: 20_000 });
+
+  // The request: main's files, the original by its blob, and what to make.
+  const request = fake.commit(fake.commit(fake.head("editor-media")).parents[0]);
+  expect(request.message).toMatch(/^Media request /);
+  expect(Buffer.from(fake.fileAt("editor-media", "Images/talk.png"))).toEqual(png);
+  expect(JSON.parse(fake.fileAt("editor-media", "media-request.json")).items).toEqual([{ kind: "image", source: "Images/talk.png", widths: [480, 960] }]);
+  // Named by that commit, the original's blob is what Save sends.
+  expect((await storedBinary(page, "Images/talk.png")).sha).toBe(await gitBlobSha(png));
+  expect(mediaResult(anthropic).content).toBe(
+    [
+      "Prepare media made 2 files:",
+      "Images/optimized/talk-480.webp (image, 480×360, 1 KB): new, waiting for Tom's review.",
+      "Images/optimized/talk-960.webp (image, 960×720, 1 KB): new, waiting for Tom's review.",
+    ].join("\n"),
+  );
+
+  // Reviewed and saved: the copies go by their blobs, in Tom's commit.
+  const row = (path) => page.locator(".claude-review-file").filter({ has: page.locator(`.claude-review-name[title="${path}"]`) });
+  for (const path of ["Images/talk.png", "Images/optimized/talk-480.webp", "Images/optimized/talk-960.webp"]) {
+    await expect(row(path).locator(".file-badge--claude-flag")).toHaveText("new file");
+    await row(path).locator("button", { hasText: "Review" }).click();
+    await page.locator("#review-dialog .dialog-actions button", { hasText: "Accept" }).click();
+  }
+  await expect(page.locator(".claude-review")).toBeHidden();
+  await page.locator("#save-button").click();
+  const save = page.locator("#save-dialog");
+  await expect(save.locator(".dialog-actions .button--primary")).toHaveText("Save 3 files");
+  await save.locator(".dialog-actions .button--primary").click();
+  await expect(save).toBeHidden();
+  await expect(page.locator("#save-button")).toHaveText("Save");
+  expect(Buffer.from(fake.fileAt("edits", "Images/talk.png"))).toEqual(png);
+  expect(fake.fileAt("edits", "Images/optimized/talk-960.webp")).toBe(fake.fileAt("editor-media", "Images/optimized/talk-960.webp"));
+  expect(fake.commit(fake.head("edits")).author.name).not.toMatch(/\[bot\]/);
+});
+
+test("a copy Prepare media made still waits for review when its bytes can't be fetched for the preview, and outlives a reload", async ({ page }) => {
+  const fake = await createFake();
+  const anthropic = createFakeAnthropic({ turns: mediaTurns("Made the web copies.") });
+  await openEditor(page, fake, { beforeLoad: (page) => routeClaude(page, anthropic) });
+  // The fake's stand-in bytes for the 480-pixel copy; fetching them fails.
+  const sha = await gitBlobSha(new TextEncoder().encode("image Images/optimized/talk-480.webp 480x360"));
+  const blocked = (url) => new URL(url).pathname.endsWith(`/git/blobs/${sha}`);
+  await page.route(blocked, (route) => route.abort());
+  await page.locator("#claude-button").click();
+  await page.locator(".claude-picker").setInputFiles({ name: "talk.png", mimeType: "image/png", buffer: await squarePng(page, 40) });
+  await send(page, "Put this on the site with its web copies.");
+  await page.locator("#confirm-dialog .dialog-actions button", { hasText: "Send it" }).click();
+  await expect(page.locator(".claude-item--assistant .claude-text").last()).toHaveText("Made the web copies.", { timeout: 20_000 });
+  expect(mediaResult(anthropic).content).toContain("Images/optimized/talk-480.webp (image, 480×360, 1 KB): new, waiting for Tom's review.");
+
+  // Recorded as a working file: over a reload it still waits, and can be
+  // reviewed without its picture while the bytes still can't be fetched.
+  await page.reload();
+  const row = page.locator(".claude-review-file").filter({ has: page.locator('.claude-review-name[title="Images/optimized/talk-480.webp"]') });
+  await expect(row.locator(".file-badge--claude-flag")).toHaveText("new file");
+  await row.locator("button", { hasText: "Review" }).click();
+  const review = page.locator("#review-dialog");
+  await expect(review.locator(".dialog-actions button", { hasText: "Accept" })).toBeVisible();
+  await expect(review.locator(".binary-media")).toHaveCount(0);
+  await review.locator(".dialog-actions button", { hasText: "Close" }).click();
+
+  // Once they come, opening the file shows it.
+  await page.unroute(blocked);
+  await page.locator("#other-list .file-link", { hasText: "talk-480.webp" }).click();
+  await expect(page.locator("#binary-view .binary-media")).toBeVisible();
+});
+
+// A placed file's stored record (its working copy in sessionStorage).
+const storedBinary = (page, path) => {
+  const { owner, repo } = activeTarget();
+  return page.evaluate((key) => JSON.parse(globalThis.sessionStorage.getItem(key) ?? "null")?.binary ?? null, `siteEditor.working.v1:${owner}/${repo}:${path}`);
+};
+
+test("a request that fails before its commit lands leaves the placed original saved from its bytes, not by a blob nothing names", async ({ page }) => {
+  const fake = await createFake();
+  const anthropic = createFakeAnthropic({ turns: mediaTurns("The request failed.") });
+  await openEditor(page, fake, { beforeLoad: (page) => routeClaude(page, anthropic) });
+  const png = await squarePng(page, 40);
+  // The blob is made; the request's tree is not.
+  await page.route(
+    (url) => new URL(url).pathname.endsWith("/git/trees"),
+    (route) => (route.request().method() === "POST" ? route.abort() : route.fallback()),
+  );
+  await page.locator("#claude-button").click();
+  await page.locator(".claude-picker").setInputFiles({ name: "talk.png", mimeType: "image/png", buffer: png });
+  await send(page, "Put this on the site with its web copies.");
+  await page.locator("#confirm-dialog .dialog-actions button", { hasText: "Send it" }).click();
+  await expect(page.locator(".claude-item--assistant .claude-text").last()).toHaveText("The request failed.");
+  expect(mediaResult(anthropic).is_error).toBe(true);
+  expect(fake.requests.filter((request) => request.method === "POST" && request.path.endsWith("/git/blobs"))).toHaveLength(1);
+  expect(fake.head("editor-media")).toBeNull();
+  expect(await storedBinary(page, "Images/talk.png")).toEqual(expect.not.objectContaining({ sha: expect.anything() }));
+});
+
+test("Prepare media declined: nothing goes to GitHub, and Claude is told so", async ({ page }) => {
+  const fake = await createFake();
+  const anthropic = createFakeAnthropic({ turns: mediaTurns("Tom said no, so the page still needs its copies.") });
+  await openEditor(page, fake, { beforeLoad: (page) => routeClaude(page, anthropic) });
+  await page.locator("#claude-button").click();
+  await page.locator(".claude-picker").setInputFiles({ name: "talk.png", mimeType: "image/png", buffer: await squarePng(page, 40) });
+  await send(page, "Put this on the site with its web copies.");
+  await page.locator("#confirm-dialog .dialog-actions button", { hasText: "Don't send" }).click();
+  await expect(page.locator(".claude-item--assistant .claude-text").last()).toHaveText("Tom said no, so the page still needs its copies.");
+
+  const result = mediaResult(anthropic);
+  expect(result.is_error).toBe(true);
+  expect(result.content).toMatch(/^Tom declined to send the files to GitHub, so nothing was sent and nothing was made\./);
+  await expect(page.locator(".claude-tool--error")).toContainText("Asked Prepare media for Images/talk.png: refused.");
+  expect(fake.head("editor-media")).toBeNull();
+  expect(fake.workflowRuns().filter((run) => run.name === "Prepare media")).toEqual([]);
+  expect(fake.requests.filter((request) => request.method === "POST" && /\/git\/(blobs|trees|commits)$/.test(request.path))).toEqual([]);
 });
 
 test("a pasted picture is attached, but text copied with a picture of it (as Word and Excel copy) pastes as text", async ({ page }) => {

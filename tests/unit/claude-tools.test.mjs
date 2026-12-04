@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createToolRunner, normalisePath, PAGE_MANIFEST, TOOLS } from "../../src/claude-tools.js";
 import { targets } from "../../src/config.js";
+import { MediaError } from "../../src/media-flow.js";
 import { searchLines, SearchTimeout } from "../../src/search-lines.js";
 import { fileKind } from "../../src/site-files.js";
 
@@ -300,6 +301,74 @@ test("place_upload makes a new file from an upload, where the site keeps that ki
   assert.equal(space.placed.length, 1, "nothing else was placed");
 });
 
+test("prepare_media checks the items, asks the editor, and lists what was made: new files for review, unchanged ones, refused ones", async () => {
+  const asked = [];
+  const outputs = [
+    { path: "Images/optimized/talk-480.webp", kind: "image", width: 480, height: 360, bytes: 20_480, status: "placed" },
+    { path: "Images/optimized/talk-960.webp", kind: "image", width: 960, height: 720, bytes: 512, status: "unchanged" },
+    { path: "Images/optimized/clip-1280.mp4", kind: "video", width: 1280, height: 720, bytes: 2_097_152, status: "refused", reason: "Its other bytes aren't saved yet." },
+  ];
+  const space = {
+    ...workspace({ ...SITE, "Images/talk.jpg": "", "Images/clip.mp4": "" }),
+    prepareMedia: async (items) => {
+      asked.push(items);
+      return { outputs, url: "https://github.com/ThomasWCode/site/actions/runs/1" };
+    },
+  };
+  const run = createToolRunner({ workspace: space, target, search });
+  const made = await run(call("prepare_media", { items: [{ source: "Images/talk.jpg", widths: [960, 480] }, { source: "Images/clip.mp4", widths: [480], poster_at: 1.5 }] }));
+  assert.equal(made.result.is_error, undefined);
+  assert.deepEqual(asked, [
+    [
+      { kind: "image", source: "Images/talk.jpg", widths: [480, 960] },
+      { kind: "video", source: "Images/clip.mp4", widths: [480], posterAt: 1.5 },
+    ],
+  ]);
+  assert.equal(
+    made.result.content,
+    [
+      "Prepare media made 3 files:",
+      "Images/optimized/talk-480.webp (image, 480×360, 20 KB): new, waiting for Tom's review.",
+      "Images/optimized/talk-960.webp (image, 960×720, 1 KB): already there with these bytes, so unchanged.",
+      "Images/optimized/clip-1280.mp4 (video, 1280×720, 2048 KB): not added. Its other bytes aren't saved yet.",
+    ].join("\n"),
+  );
+  assert.deepEqual(made.effects.changed, ["Images/optimized/talk-480.webp"]);
+
+  // A wrong request costs no run; Tom's no and the workflow's refusals reach
+  // Claude as an error it can act on; the editor failing says so.
+  for (const [input, message] of [
+    [{ items: [] }, /1 to 8 files/],
+    [{ items: [{ source: "Images/Talk.JPG", widths: [480] }] }, /directly in Images\//],
+    [{ items: [{ source: "Images/talk.jpg", widths: [480], poster_at: 2 }] }, /for videos only/],
+    [{ items: [{ source: "Images/missing.jpg", widths: [480] }] }, /There is no file Images\/missing\.jpg: place the upload there/],
+  ]) {
+    const { result } = await run(call("prepare_media", input));
+    assert.equal(result.is_error, true, JSON.stringify(input));
+    assert.match(result.content, message);
+  }
+  assert.equal(asked.length, 1, "no refused request reached the editor");
+  for (const [error, message] of [
+    [new MediaError("Tom declined: nothing was sent to GitHub."), /^Tom declined: nothing was sent to GitHub\.$/],
+    [new Error("GitHub didn't answer."), /^The editor couldn't run this: GitHub didn't answer\.$/],
+  ]) {
+    const failing = createToolRunner({
+      workspace: {
+        ...space,
+        prepareMedia: async () => {
+          throw error;
+        },
+      },
+      target,
+      search,
+    });
+    const { result, effects } = await failing(call("prepare_media", { items: [{ source: "Images/talk.jpg", widths: [480] }] }));
+    assert.equal(result.is_error, true);
+    assert.match(result.content, message);
+    assert.deepEqual(effects.changed, []);
+  }
+});
+
 test("every call gets a result: bad input, unknown commands and tools, non-UTF-8 files and editor failures", async () => {
   const files = { ...SITE, "odd.html": new Uint8Array([0xff, 0xfe, 0x00]) };
   const space = workspace(files);
@@ -328,7 +397,7 @@ test("every call gets a result: bad input, unknown commands and tools, non-UTF-8
 });
 
 test("the custom tools stream their input and say what they do", () => {
-  assert.deepEqual(TOOLS.map((tool) => tool.name), ["str_replace_based_edit_tool", "search_site", "run_checks", "view_image", "place_upload"]);
+  assert.deepEqual(TOOLS.map((tool) => tool.name), ["str_replace_based_edit_tool", "search_site", "run_checks", "view_image", "place_upload", "prepare_media"]);
   for (const tool of TOOLS.slice(1)) {
     assert.equal(tool.eager_input_streaming, true, tool.name);
     assert.ok(tool.description.length > 20, tool.name);

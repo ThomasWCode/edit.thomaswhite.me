@@ -543,6 +543,20 @@ test("a binary file is saved as a blob by its SHA, in the same commit as the tex
   assert.equal(countRequests(fake, "POST", /^\/git\/commits$/), 1);
 });
 
+test("a file already on GitHub as a blob (one Prepare media made) is saved by its SHA alone", async () => {
+  const { fake, client, flow } = await setup();
+  await flow.load();
+  const bytes = new Uint8Array([0x52, 0x49, 0x46, 0x46, 0x00, 0xff, 0x57, 0x45, 0x42, 0x50]);
+  const sha = await client.createBlob(Buffer.from(bytes).toString("base64"));
+  const blobs = countRequests(fake, "POST", /^\/git\/blobs$/);
+  const saved = await flow.save([{ path: "Images/optimized/talk-480.webp", sha, loadedSha: null }], "a derivative");
+  assert.deepEqual(fake.fileAt("edits", "Images/optimized/talk-480.webp"), bytes);
+  assert.equal(saved.files.get("Images/optimized/talk-480.webp"), sha);
+  assert.equal(flow.state.files.get("Images/optimized/talk-480.webp"), sha);
+  assert.equal(countRequests(fake, "POST", /^\/git\/blobs$/), blobs, "no blob sent again");
+  assert.equal(fake.commit(fake.head("edits")).author.name, "ThomasWCode", "Tom's own commit");
+});
+
 test("a pull request merged or closed on GitHub itself is noticed", async () => {
   const { fake, flow } = await setup();
   const loaded = await flow.load();

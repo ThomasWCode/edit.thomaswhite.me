@@ -117,6 +117,19 @@ export function createClaudePanel({ root, target, workspace, getClient, store, s
     // The history goes with every request: the images in it, and those the
     // round of tools now running has shown, which join it as the round ends.
     imageRoom: () => MAX_REQUEST_IMAGES - imagesIn(conversation.messages) - roundImages,
+    // Prepare media waits on GitHub for a minute or two; Stop ends the wait,
+    // and closes Tom's dialog if it is still open.
+    prepareMedia(items) {
+      let told = false;
+      return workspace.prepareMedia(items, {
+        signal: running?.signal,
+        onStatus: ({ phase }) => {
+          if (phase !== "running" || told) return;
+          told = true;
+          toast("Prepare media is running on GitHub: it takes a minute or two.");
+        },
+      });
+    },
   };
   let roundImages = 0;
   // A search stops with Tom's Stop, as well as at its time budget.
