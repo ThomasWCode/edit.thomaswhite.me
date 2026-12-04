@@ -28,7 +28,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
-          fetch-depth: 1
+          fetch-depth: 0 # Full history so Claude can diff against the base branch and use git log/blame
 
       - name: Run Claude Code
         id: claude
@@ -43,8 +43,16 @@ jobs:
           # Optional: Give a custom prompt to Claude. If this is not specified, Claude will perform the instructions specified in the comment that tagged it.
           # prompt: 'Update the pull request description to include a summary of changes.'
 
+          # Show a progress checklist comment while Claude works
+          track_progress: true
+
           # Optional: Add claude_args to customize behavior and configuration
           # See https://github.com/anthropics/claude-code-action/blob/main/docs/usage.md
           # or https://code.claude.com/docs/en/cli-reference for available options
-          # claude_args: '--allowed-tools Bash(gh pr *)'
-
+          # Of gh pr, only what reads: the reviewer never edits, approves or merges a PR. It doesn't run npm
+          # either: CI's checks run the lint and tests on every push to a PR, and the reviewer reads their results.
+          claude_args: |
+            --model claude-opus-5-5
+            --max-turns 60
+            --allowedTools "mcp__github_inline_comment__create_inline_comment,Bash(git diff *),Bash(git log *),Bash(git blame *),Bash(gh pr view *),Bash(gh pr diff *),Bash(gh pr checks *),Bash(gh pr list *)"
+            --append-system-prompt "When asked to review a PR: read CLAUDE.md and AGENTS.md first, then every changed file in full plus the code that calls it, not just the diff hunks. Check correctness, error handling, security (the CSP, no HTML set from data, the Worker's allowlist and CORS, secrets never reaching the browser or a log), the minimal-diff guarantee, data loss of unsaved edits, test coverage and the docs moving with the code. Check CI results. Separate findings into Major and Minor; for each give the file and line, the problem, why it matters, and a concrete fix. Post line-specific findings as inline comments. Say explicitly what you did not check."
