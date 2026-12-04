@@ -360,6 +360,12 @@ export function createClaudePanel({ root, target, workspace, getClient, store, s
             note(`${modelLabel(event.from)} couldn't answer this, so ${modelLabel(event.to)} took over, at its own price.`, "warning");
           } else if (event.type === "tool") {
             told(event);
+          } else if (event.type === "history") {
+            // Kept as each round of tools ends: they have changed the files,
+            // so after a reload or a sign-out mid-request Claude still knows
+            // what it did.
+            conversation.messages = event.messages;
+            persist();
           }
         },
       });

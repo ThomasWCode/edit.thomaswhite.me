@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { createFakeAnthropic } from "../../dev/fake-anthropic.js";
+import { activeTarget } from "../../src/config.js";
 import { gitBlobSha } from "../../src/github-client.js";
 import { createFake, frame, openEditor, readFixture, typeAtEnd } from "./support.mjs";
 
@@ -488,4 +489,104 @@ test("a page change that would leave the page uneditable is refused, and Claude 
   const result = anthropic.requests[1].body.messages.at(-1).content[0];
   expect(result).toMatchObject({ type: "tool_result", tool_use_id: "toolu_1", is_error: true });
   expect(result.content).toContain("talks.html a page the editor can't edit: This page has no front matter");
+});
+
+test("a file kept aside under “No longer on GitHub” can't be made again by Claude, so Tom's kept edits stay his", async ({ page }) => {
+  const fake = await createFake();
+  const path = "CSS/old.css";
+  const { owner, repo } = activeTarget();
+  const key = `siteEditor.working.v1:${owner}/${repo}:${path}`;
+  const kept = JSON.stringify({ loadedSha: "0".repeat(40), original: "a {}\n", working: "a { color: red; }\n", log: [], isNew: false });
+  const anthropic = createFakeAnthropic({
+    turns: [
+      { content: [{ type: "tool_use", id: "toolu_1", name: "str_replace_based_edit_tool", input: { command: "create", path, file_text: "b {}\n" } }], stop_reason: "tool_use" },
+      { content: [{ type: "text", text: "It's kept aside." }], stop_reason: "end_turn" },
+    ],
+  });
+  await openEditor(page, fake, {
+    beforeLoad: async (page) => {
+      await page.addInitScript(([key, kept]) => globalThis.sessionStorage.getItem(key) || globalThis.sessionStorage.setItem(key, kept), [key, kept]);
+      await routeClaude(page, anthropic);
+    },
+  });
+  await expect(page.locator("#gone-list .file-link")).toHaveCount(1);
+  await page.locator("#claude-button").click();
+  await send(page, "Make a new old.css.");
+  await expect(page.locator(".claude-tool--error")).toContainText(`Created ${path}: refused.`);
+  const result = anthropic.requests[1].body.messages.at(-1).content[0];
+  expect(result.content).toContain("has unsaved edits kept aside under “No longer on GitHub”");
+  await expect(page.locator(".claude-review")).toBeHidden();
+  await expect(page.locator("#gone-list .file-link")).toHaveCount(1);
+  expect(await page.evaluate((key) => globalThis.sessionStorage.getItem(key), key)).toBe(kept);
+});
+
+test("typing in a file after Claude changed it is flagged in its review, as Reject takes it back too", async ({ page }) => {
+  const fake = await createFake();
+  const anthropic = createFakeAnthropic({
+    turns: [
+      {
+        content: [{ type: "tool_use", id: "toolu_1", name: "str_replace_based_edit_tool", input: { command: "str_replace", path: "index.html", old_str: LINE, new_str: "<p>Pick whatever sounds interesting.</p>" } }],
+        stop_reason: "tool_use",
+      },
+      { content: [{ type: "text", text: "Tidied." }], stop_reason: "end_turn" },
+    ],
+  });
+  await openEditor(page, fake, { beforeLoad: (page) => routeClaude(page, anthropic) });
+  await page.locator("#claude-button").click();
+  await send(page, "Tidy the intro.");
+  await expect(page.locator(".claude-item--assistant .claude-text").last()).toHaveText("Tidied.");
+  const review = page.locator(".claude-review-file").locator("button", { hasText: "Review" });
+  const dialog = page.locator("#review-dialog");
+  const notice = dialog.locator(".notice--warning", { hasText: "changed since Claude first changed it" });
+
+  // Claude's change alone: no notice.
+  await review.click();
+  await expect(dialog.locator(".hunk-row--add")).toContainText(["+ <p>Pick whatever sounds interesting.</p>"]);
+  await expect(notice).toHaveCount(0);
+  await dialog.locator(".dialog-actions button", { hasText: "Close" }).click();
+
+  // Tom's typing since shows as part of the change: the review says so.
+  await typeAtEnd(page, frame(page).locator("p", { hasText: "Pick whatever sounds interesting." }), " Mine.");
+  await page.keyboard.press("Enter");
+  await review.click();
+  await expect(dialog.locator(".hunk-row--add")).toContainText(["+ <p>Pick whatever sounds interesting. Mine.</p>"]);
+  await expect(notice).toBeVisible();
+});
+
+test("the history is kept after each round of tools, so a reload mid-request doesn't lose what Claude did", async ({ page }) => {
+  const fake = await createFake();
+  const anthropic = createFakeAnthropic({
+    turns: [
+      { content: [view("index.html")], stop_reason: "tool_use" },
+      { content: [{ type: "text", text: "Read it." }], stop_reason: "end_turn" },
+    ],
+  });
+  // The second request is held until the test ends, as if Claude were still thinking.
+  let release;
+  const gate = new Promise((resolve) => (release = resolve));
+  await openEditor(page, fake, {
+    beforeLoad: async (page) => {
+      await routeClaude(page, anthropic);
+      await page.route(`${WORKER}/claude/**`, async (route) => {
+        if (route.request().method() === "POST" && anthropic.requests.length >= 1) await gate;
+        await route.fallback();
+      });
+    },
+  });
+  await page.locator("#claude-button").click();
+  await send(page, "Read the home page.");
+  await expect(page.locator(".claude-tool")).toContainText("index.html");
+  const roles = () =>
+    page.evaluate(
+      () =>
+        new Promise((resolve) => {
+          const request = globalThis.indexedDB.open("siteEditor.claude", 1);
+          request.onsuccess = () => {
+            const all = request.result.transaction("conversations").objectStore("conversations").getAll();
+            all.onsuccess = () => resolve(all.result[0]?.messages.map((message) => message.role) ?? []);
+          };
+        }),
+    );
+  await expect.poll(roles).toEqual(["user", "assistant", "user"]);
+  release();
 });

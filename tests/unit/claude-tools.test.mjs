@@ -202,6 +202,10 @@ test("search_site needs a search to run in, and a search over its budget is an e
   const { result } = await slow(call("search_site", { pattern: "(.+)+NO_MATCH", regex: true }));
   assert.equal(result.is_error, true);
   assert.match(result.content, /took over 2 seconds.*use plain text or a simpler expression/);
+  // Plain text can't backtrack, so it isn't blamed on the pattern.
+  const plain = await slow(call("search_site", { pattern: "NO_MATCH" }));
+  assert.equal(plain.result.is_error, true);
+  assert.match(plain.result.content, /took over 2 seconds and was stopped\. Give a path to search fewer files\.$/);
   // The matching itself: long lines skipped, and which files matched.
   const outcome = searchLines([{ path: "a.css", text: `x\n${"y".repeat(5001)}\nxx` }, { path: "b.css", text: "z" }], { pattern: "x", regex: false, ignoreCase: false });
   assert.deepEqual(outcome, { hits: ["a.css:1: x", "a.css:3: xx"], total: 2, skippedLines: 1, foundPaths: ["a.css"] });

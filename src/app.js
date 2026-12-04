@@ -999,10 +999,15 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
     preview.finishEditing();
     syncMarkdown();
     let entry = entries.get(path);
-    // A file no longer on GitHub, put back if the change is refused.
+    // Tom's edits kept aside for a file no longer on GitHub are his alone: a
+    // new file there would take them over, and Reject would delete them.
+    if (entry && entry.status === "gone") {
+      throw new Error(`${path} has unsaved edits kept aside under “No longer on GitHub”. Ask Tom to discard them first, or use another path.`);
+    }
+    // Put back if the change is refused.
     const previous = entry;
     let created = false;
-    if (!entry || entry.status === "gone") {
+    if (!entry) {
       const sha = flow.state.files.get(path) ?? null;
       entry = makeEntry(path, fileKind(target, path), sha);
       entry.isNew = sha === null;
@@ -1031,9 +1036,13 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
     }
     // `created`: Reject removes the file. `undoDepth`: undoing back to this
     // depth takes back every change Claude made, so nothing waits for review.
+    // `text`: the file as Claude's last change left it, so the review can tell
+    // when it has changed since; `mixed`, that it did between two of them.
+    if (entry.claude && typeof entry.claude.text === "string" && entry.working !== entry.claude.text) entry.claude.mixed = true;
     if (!entry.claude) entry.claude = { working: entry.working, log: entry.log.map((item) => ({ ...item })), created, undoDepth: entry.undo.length };
     pushUndo(entry);
     entry.working = text;
+    entry.claude.text = text;
     if (model) entry.model = model;
     generation += 1;
     recordAction(entry, "Changed by Claude", { reshaped: true, byClaude: true });
@@ -2029,12 +2038,18 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
     const before = entry.claude.working;
     const counts = countLineChanges(before, entry.working);
     const claudeLog = entry.log.filter((item) => item.byClaude);
+    // Typing (or an Undo) since Claude's last change shows in the lines below
+    // as Claude's, and Reject takes it back with them.
+    const changedSince = Boolean(entry.claude.mixed) || (typeof entry.claude.text === "string" && entry.working !== entry.claude.text);
     const choice = await openDialog($("review-dialog"), {
       title: `Claude's change to ${entry.label}`,
       body: h(
         "div",
         { class: "save-body" },
         flags.map((flag) => h("p", { class: "notice notice--warning" }, flag.note)),
+        changedSince
+          ? h("p", { class: "notice notice--warning" }, "This file has also changed since Claude first changed it, by your typing or an Undo. The lines below include that, and Reject takes it back too: Undo brings it back.")
+          : null,
         h("p", { class: "small" }, `${entry.path} · +${counts.added} −${counts.removed} lines${claudeLog.length > 1 ? ` · ${claudeLog.length} changes by Claude` : ""}`),
         entry.claude.created ? null : h("p", { class: "small" }, "Against the file as it was before Claude's first change, your unsaved edits included."),
         hunksView(before, entry.working),

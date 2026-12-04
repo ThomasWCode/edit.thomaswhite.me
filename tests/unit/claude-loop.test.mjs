@@ -69,6 +69,12 @@ test("a request views, edits and finishes, with every result sent back and the c
   assert.equal(events.filter((event) => event.type === "text").map((event) => event.text).join(""), "Changed “see” to “watch”.");
   assert.deepEqual(events.filter((event) => event.type === "tool").map((event) => event.effects.changed), [[], ["physics.html"]]);
   assert.deepEqual(outcome.messages.at(-1), { role: "assistant", content: [{ type: "text", text: "Changed “see” to “watch”." }] });
+  // The history after each round of tools, ending with their results, for the
+  // panel to keep while the request runs.
+  const histories = events.filter((event) => event.type === "history").map((event) => event.messages);
+  assert.deepEqual(histories.map((messages) => messages.length), [3, 5]);
+  assert.deepEqual(histories[1], outcome.messages.slice(0, 5));
+  assert.equal(histories[1].at(-1).content[0].tool_use_id, "toolu_2");
 });
 
 test("several tool calls in one turn get their results in one user message, in order", async () => {

@@ -53,6 +53,8 @@ function isAbort(error, signal) {
 //   { type: "message", message, dollars, unpriced }   each complete response
 //   { type: "fallback", from, to }        another model took over
 //   { type: "tool", block, result, effects }   each tool call and its result
+//   { type: "history", messages }         the history after each round of tools,
+//                                         which have already changed the files
 export async function runRequest({
   client,
   model,
@@ -113,6 +115,7 @@ export async function runRequest({
           onEvent({ type: "tool", block, result, effects });
         }
         messages.push({ role: "user", content: results });
+        onEvent({ type: "history", messages: [...messages] });
         toolTurns += 1;
         if (signal?.aborted) return done("stopped");
         if (toolTurns >= maxToolTurns) return done("turn_limit");

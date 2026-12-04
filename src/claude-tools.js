@@ -329,7 +329,15 @@ export function createToolRunner({ workspace, target, search }) {
     try {
       outcome = await search(texts, { pattern, regex: Boolean(input.regex), ignoreCase: Boolean(input.ignore_case) });
     } catch (error) {
-      if (error instanceof SearchTimeout) throw new ToolError(`${error.message} The pattern backtracks too much: use plain text or a simpler expression.`);
+      // Only a regular expression can backtrack; plain text is slow only over
+      // many files.
+      if (error instanceof SearchTimeout) {
+        throw new ToolError(
+          input.regex
+            ? `${error.message} The pattern backtracks too much: use plain text or a simpler expression.`
+            : `${error.message} Give a path to search fewer files.`,
+        );
+      }
       throw error;
     }
     const { hits, total, skippedLines, foundPaths } = outcome;
