@@ -51,6 +51,7 @@ const browserGlobals = {
 };
 
 const nodeGlobals = {
+  AbortController: "readonly",
   AbortSignal: "readonly",
   atob: "readonly",
   btoa: "readonly",

@@ -5,7 +5,8 @@
 //
 // Each turn is a message as the API would finish it: { content: [blocks],
 // stop_reason, usage?, model? }, where a block is { type: "text", text },
-// { type: "thinking", thinking }, or { type: "tool_use", id, name, input }.
+// { type: "thinking", thinking }, { type: "tool_use", id, name, input }, or
+// { type: "fallback", from: { model }, to: { model } }.
 // A turn can also be a function of the request body, or an error:
 // { error: { status, type, message, headers? } }.
 
@@ -47,6 +48,9 @@ export function sseFor(message, { id = "msg_fake", model = "claude-opus-5-5" } =
     } else if (block.type === "tool_use") {
       parts.push(event("content_block_start", { index, content_block: { type: "tool_use", id: block.id, name: block.name, input: {} } }));
       parts.push(event("content_block_delta", { index, delta: { type: "input_json_delta", partial_json: JSON.stringify(block.input) } }));
+    } else if (block.type === "fallback") {
+      // A fallback block arrives whole, as an ordinary block start.
+      parts.push(event("content_block_start", { index, content_block: { type: "fallback", from: block.from, to: block.to } }));
     } else {
       throw new Error(`fake-anthropic: unknown block type ${block.type}`);
     }
