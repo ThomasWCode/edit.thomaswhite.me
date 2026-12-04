@@ -2235,8 +2235,11 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
       files,
     });
     renderClaudeReview();
+    wireClaudeWidth();
     claudePanel.onOpenChange((open) => {
       $("panel").hidden = open;
+      // Ask Claude's own width applies while it is open (editor.css).
+      $("app").dataset.claude = open ? "open" : "closed";
       toggle.setAttribute("aria-pressed", String(open));
       try {
         sessionStorage.setItem("siteEditor.claude.open", open ? "yes" : "no");
@@ -2430,6 +2433,103 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
     if ($("app").dataset.side !== "collapsed") return false;
     setCollapsed("side", false);
     return true;
+  }
+
+  // Ask Claude's width beside the page: dragged from its left edge, or moved
+  // with the arrow keys there (Home and End for the ends); a double-click
+  // gives back the side panel's usual width. Remembered in this browser, as
+  // the model is. The page keeps CLAUDE_PAGE_MIN pixels at least, and the
+  // selection panel keeps its own width.
+  const CLAUDE_WIDTH_KEY = "siteEditor.claude.width";
+  const CLAUDE_WIDTH_STEP = 32;
+  const CLAUDE_PAGE_MIN = 320;
+  let claudeWidth = null;
+
+  // The side panel's usual width, and the widest the window leaves room for.
+  function claudeWidthRange() {
+    const app = $("app");
+    // :root's --panel-width is in rem; #app's is Claude's own while it is open.
+    const root = getComputedStyle(document.documentElement);
+    const usual = parseFloat(root.getPropertyValue("--panel-width")) * parseFloat(root.fontSize) || 336;
+    const files = app.dataset.files === "collapsed" ? 0 : $("sidebar").getBoundingClientRect().width;
+    return { min: Math.round(usual), max: Math.max(Math.round(usual), Math.floor(window.innerWidth - files - CLAUDE_PAGE_MIN)) };
+  }
+
+  // Sets the width (null: the usual one) within the range; `save` keeps it.
+  function setClaudeWidth(width, { save = false } = {}) {
+    const { min, max } = claudeWidthRange();
+    claudeWidth = width === null ? null : Math.min(max, Math.max(min, Math.round(width)));
+    const app = $("app");
+    if (claudeWidth === null) app.style.removeProperty("--claude-width");
+    else app.style.setProperty("--claude-width", `${claudeWidth}px`);
+    const handle = $("claude-panel").querySelector(".claude-resize");
+    if (handle) {
+      handle.setAttribute("aria-valuemin", String(min));
+      handle.setAttribute("aria-valuemax", String(max));
+      handle.setAttribute("aria-valuenow", String(claudeWidth ?? min));
+    }
+    if (!save) return;
+    try {
+      if (claudeWidth === null) localStorage.removeItem(CLAUDE_WIDTH_KEY);
+      else localStorage.setItem(CLAUDE_WIDTH_KEY, String(claudeWidth));
+    } catch {
+      // A convenience only: the width lasts until the page goes.
+    }
+  }
+
+  function wireClaudeWidth() {
+    const root = $("claude-panel");
+    const handle = h("div", {
+      class: "claude-resize",
+      role: "separator",
+      tabindex: "0",
+      "aria-orientation": "vertical",
+      "aria-controls": "claude-panel",
+      "aria-label": "Width of Ask Claude",
+      title: "Drag to widen or narrow Ask Claude; double-click for the usual width",
+    });
+    root.prepend(handle);
+    let dragging = null;
+    handle.addEventListener("pointerdown", (event) => {
+      if (event.button !== 0) return;
+      event.preventDefault();
+      handle.setPointerCapture(event.pointerId);
+      // The edge moves as far as the pointer does, wherever on it Tom took hold.
+      dragging = { id: event.pointerId, x: event.clientX, width: root.getBoundingClientRect().width };
+      document.body.classList.add("is-resizing");
+    });
+    handle.addEventListener("pointermove", (event) => {
+      if (dragging?.id !== event.pointerId) return;
+      setClaudeWidth(dragging.width + dragging.x - event.clientX);
+    });
+    const finish = (event) => {
+      if (dragging?.id !== event.pointerId) return;
+      dragging = null;
+      document.body.classList.remove("is-resizing");
+      setClaudeWidth(claudeWidth, { save: true });
+    };
+    handle.addEventListener("pointerup", finish);
+    handle.addEventListener("pointercancel", finish);
+    handle.addEventListener("dblclick", () => setClaudeWidth(null, { save: true }));
+    handle.addEventListener("keydown", (event) => {
+      const { min, max } = claudeWidthRange();
+      const now = claudeWidth ?? min;
+      const next = { ArrowLeft: now + CLAUDE_WIDTH_STEP, ArrowRight: now - CLAUDE_WIDTH_STEP, Home: min, End: max }[event.key];
+      if (next === undefined) return;
+      event.preventDefault();
+      setClaudeWidth(next, { save: true });
+    });
+    // A narrower window, or the file list unfolded, leaves less room.
+    window.addEventListener("resize", () => {
+      if (claudeWidth !== null) setClaudeWidth(claudeWidth);
+    });
+    let saved = null;
+    try {
+      saved = Number(localStorage.getItem(CLAUDE_WIDTH_KEY)) || null;
+    } catch {
+      saved = null;
+    }
+    setClaudeWidth(saved);
   }
 
   function readCollapsed(bar) {

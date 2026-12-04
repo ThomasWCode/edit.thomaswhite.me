@@ -845,6 +845,51 @@ test("a conversation with only an attached text file stays open past a week; one
 });
 
 // A file's blob held back until `release()`, so a test can act while it loads.
+test("Ask Claude widens from its left edge, by dragging or the keys, keeps its width over a reload, and leaves the selection panel's alone", async ({ page }) => {
+  const fake = await createFake();
+  await openEditor(page, fake, { beforeLoad: (page) => routeClaude(page, createFakeAnthropic()) });
+  const claude = page.locator("#claude-panel");
+  const handle = page.locator(".claude-resize");
+  const width = async (locator) => Math.round((await locator.boundingBox()).width);
+  await page.locator("#claude-button").click();
+  const usual = await width(claude);
+  expect(usual).toBe(336);
+  const frameBefore = await width(page.locator("#page-frame"));
+
+  // Dragged 200 pixels to the left: Claude is wider, the page narrower.
+  const box = await handle.boundingBox();
+  await page.mouse.move(box.x + box.width / 2, box.y + 100);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width / 2 - 100, box.y + 100);
+  await page.mouse.move(box.x + box.width / 2 - 200, box.y + 100);
+  await page.mouse.up();
+  await expect.poll(() => width(claude)).toBe(536);
+  expect(await width(page.locator("#page-frame"))).toBeLessThan(frameBefore - 150);
+  await expect(handle).toHaveAttribute("aria-valuenow", "536");
+
+  // Kept over a reload; the selection panel keeps its own width.
+  await page.reload();
+  await expect(frame(page).locator("h1")).toHaveText("Hi, I’m Tom.");
+  await expect.poll(() => width(claude)).toBe(536);
+  await page.locator(".claude-head button", { hasText: "Hide" }).click();
+  await expect.poll(() => width(page.locator("#panel"))).toBe(usual);
+
+  // The keys: End leaves the page 320 pixels beside the file list, Home and a
+  // double-click give back the usual width.
+  await page.locator("#claude-button").click();
+  await handle.focus();
+  await page.keyboard.press("End");
+  const sidebar = await width(page.locator("#sidebar"));
+  await expect.poll(() => width(claude)).toBe(1366 - sidebar - 320);
+  await page.keyboard.press("Home");
+  await expect.poll(() => width(claude)).toBe(usual);
+  await page.keyboard.press("ArrowLeft");
+  await expect.poll(() => width(claude)).toBe(usual + 32);
+  await handle.dblclick();
+  await expect.poll(() => width(claude)).toBe(usual);
+  expect(await page.evaluate(() => globalThis.localStorage.getItem("siteEditor.claude.width"))).toBeNull();
+});
+
 test("Ask Claude and a quote for it unfold the side panel, and its fold outlives a reload with Claude open", async ({ page }) => {
   const fake = await createFake();
   await openEditor(page, fake, { beforeLoad: (page) => routeClaude(page, createFakeAnthropic()) });
