@@ -2235,8 +2235,12 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
       files,
     });
     renderClaudeReview();
+    wireClaudeWidth();
     claudePanel.onOpenChange((open) => {
       $("panel").hidden = open;
+      // Ask Claude's own width applies while it is open (editor.css);
+      // data-claude is its request's state.
+      $("app").dataset.claudePanel = open ? "open" : "closed";
       toggle.setAttribute("aria-pressed", String(open));
       try {
         sessionStorage.setItem("siteEditor.claude.open", open ? "yes" : "no");
@@ -2432,6 +2436,114 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
     return true;
   }
 
+  // Ask Claude's width beside the page: dragged from its left edge, or moved
+  // with the arrow keys there (Home and End for the ends); a double-click
+  // gives back the side panel's usual width. Remembered in this browser, as
+  // the model is. The page keeps CLAUDE_PAGE_MIN pixels at least, and the
+  // selection panel keeps its own width.
+  const CLAUDE_WIDTH_KEY = "siteEditor.claude.width";
+  const CLAUDE_WIDTH_STEP = 32;
+  const CLAUDE_PAGE_MIN = 320;
+  // The width Tom chose (null: the usual one); shown narrower while there is
+  // less room, so a narrow moment doesn't lose it.
+  let claudeWidth = null;
+
+  // The side panel's usual width, and the widest the window leaves room for.
+  function claudeWidthRange() {
+    const app = $("app");
+    // :root's --panel-width is in rem; #app's is Claude's own while it is open.
+    const root = getComputedStyle(document.documentElement);
+    const usual = parseFloat(root.getPropertyValue("--panel-width")) * parseFloat(root.fontSize) || 336;
+    const files = app.dataset.files === "collapsed" ? 0 : $("sidebar").getBoundingClientRect().width;
+    return { min: Math.round(usual), max: Math.max(Math.round(usual), Math.floor(window.innerWidth - files - CLAUDE_PAGE_MIN)) };
+  }
+
+  // Shows the chosen width within the room there is now; returns the width shown.
+  function showClaudeWidth() {
+    const { min, max } = claudeWidthRange();
+    const shown = claudeWidth === null ? null : Math.min(max, Math.max(min, claudeWidth));
+    const app = $("app");
+    if (shown === null) app.style.removeProperty("--claude-width");
+    else app.style.setProperty("--claude-width", `${shown}px`);
+    const handle = $("claude-panel").querySelector(".claude-resize");
+    if (handle) {
+      handle.setAttribute("aria-valuemin", String(min));
+      handle.setAttribute("aria-valuemax", String(max));
+      handle.setAttribute("aria-valuenow", String(shown ?? min));
+    }
+    return shown ?? min;
+  }
+
+  // Sets the width (null: the usual one) within the range; `save` keeps it.
+  function setClaudeWidth(width, { save = false } = {}) {
+    const { min, max } = claudeWidthRange();
+    claudeWidth = width === null ? null : Math.min(max, Math.max(min, Math.round(width)));
+    showClaudeWidth();
+    if (!save) return;
+    try {
+      if (claudeWidth === null) localStorage.removeItem(CLAUDE_WIDTH_KEY);
+      else localStorage.setItem(CLAUDE_WIDTH_KEY, String(claudeWidth));
+    } catch {
+      // A convenience only: the width lasts until the page goes.
+    }
+  }
+
+  function wireClaudeWidth() {
+    const root = $("claude-panel");
+    const handle = h("div", {
+      class: "claude-resize",
+      role: "separator",
+      tabindex: "0",
+      "aria-orientation": "vertical",
+      "aria-controls": "claude-panel",
+      "aria-label": "Width of Ask Claude",
+      title: "Drag to widen or narrow Ask Claude; double-click for the usual width",
+    });
+    root.prepend(handle);
+    let dragging = null;
+    handle.addEventListener("pointerdown", (event) => {
+      if (event.button !== 0) return;
+      event.preventDefault();
+      handle.setPointerCapture(event.pointerId);
+      // The edge moves as far as the pointer does, wherever on it Tom took hold.
+      dragging = { id: event.pointerId, x: event.clientX, width: root.getBoundingClientRect().width, moved: false };
+      document.body.classList.add("is-resizing");
+    });
+    handle.addEventListener("pointermove", (event) => {
+      if (dragging?.id !== event.pointerId || event.clientX === dragging.x) return;
+      dragging.moved = true;
+      setClaudeWidth(dragging.width + dragging.x - event.clientX);
+    });
+    const finish = (event) => {
+      if (dragging?.id !== event.pointerId) return;
+      const { moved } = dragging;
+      dragging = null;
+      document.body.classList.remove("is-resizing");
+      // A click that didn't move leaves the width chosen as it was.
+      if (moved) setClaudeWidth(claudeWidth, { save: true });
+    };
+    handle.addEventListener("pointerup", finish);
+    handle.addEventListener("pointercancel", finish);
+    handle.addEventListener("dblclick", () => setClaudeWidth(null, { save: true }));
+    handle.addEventListener("keydown", (event) => {
+      const { min, max } = claudeWidthRange();
+      const now = showClaudeWidth();
+      const next = { ArrowLeft: now + CLAUDE_WIDTH_STEP, ArrowRight: now - CLAUDE_WIDTH_STEP, Home: min, End: max }[event.key];
+      if (next === undefined) return;
+      event.preventDefault();
+      setClaudeWidth(next, { save: true });
+    });
+    // A narrower window leaves less room (setCollapsed() shows it again for
+    // the file list).
+    window.addEventListener("resize", showClaudeWidth);
+    try {
+      claudeWidth = Number(localStorage.getItem(CLAUDE_WIDTH_KEY)) || null;
+    } catch {
+      claudeWidth = null;
+    }
+    showClaudeWidth();
+  }
+
   function readCollapsed(bar) {
     try {
       return sessionStorage.getItem(`siteEditor.collapsed.${bar}`) === "yes";
@@ -2452,6 +2564,8 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
     toggle.setAttribute("aria-expanded", String(!collapsed));
     toggle.textContent = collapsed ? labels.closed : labels.open;
     if (labels.openTitle) toggle.title = collapsed ? labels.closedTitle : labels.openTitle;
+    // The file list folded or unfolded changes the room Ask Claude has.
+    if (bar === "files") showClaudeWidth();
   }
 
   function renderFileList() {

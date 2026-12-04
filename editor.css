@@ -647,6 +647,45 @@ h3 {
   display: none;
 }
 
+/* Ask Claude's own width beside the page (showClaudeWidth() in app.js). */
+.app[data-claude-panel="open"] {
+  --panel-width: var(--claude-width, 21rem);
+}
+
+.claude-panel {
+  position: relative;
+}
+
+.claude-resize {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 0.5rem;
+  cursor: col-resize;
+  touch-action: none;
+  z-index: 1;
+}
+
+.claude-resize:hover {
+  background: var(--line-strong);
+}
+
+.claude-resize:focus-visible {
+  background: var(--line-strong);
+  outline: none;
+  box-shadow: var(--focus);
+}
+
+/* While dragging, the page's frame mustn't take the pointer. */
+.is-resizing,
+.is-resizing iframe {
+  cursor: col-resize;
+  user-select: none;
+}
+
+.is-resizing iframe {
+  pointer-events: none;
+}
+
 .claude-head {
   display: flex;
   align-items: center;
@@ -923,6 +962,11 @@ textarea.claude-input {
 
   /* The panel already folds under the page here. */
   #side-toggle {
+    display: none;
+  }
+
+  /* Under the page, Ask Claude is as wide as the page. */
+  .claude-resize {
     display: none;
   }
 
