@@ -794,6 +794,7 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
   function quoteBlock(key) {
     const entry = current();
     if (!entry || !entry.model || !claudePanel) return;
+    unfoldSide();
     const words = preview.lastSelection();
     if (words && words.key === key && words.text.trim()) {
       claudePanel.addQuote({ path: entry.path, what: "selected words", text: words.text });
@@ -1933,8 +1934,6 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
     renderClaudeReview();
     claudePanel.onOpenChange((open) => {
       $("panel").hidden = open;
-      // Ask Claude opened with the side panel folded away: it unfolds.
-      if (open && $("app").dataset.side === "collapsed") setCollapsed("side", false);
       toggle.setAttribute("aria-pressed", String(open));
       try {
         sessionStorage.setItem("siteEditor.claude.open", open ? "yes" : "no");
@@ -1944,7 +1943,11 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
       preview.refreshToolbar();
     });
     toggle.hidden = false;
-    toggle.onclick = () => claudePanel.toggle();
+    // With the side panel folded away, Ask Claude shows it with Claude in it,
+    // open already or not.
+    toggle.onclick = () => {
+      if (!unfoldSide() || !claudePanel.isOpen) claudePanel.toggle();
+    };
     let reopen = false;
     try {
       reopen = sessionStorage.getItem("siteEditor.claude.open") === "yes";
@@ -2107,6 +2110,15 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
     files: { toggle: "files-toggle", open: "‹", closed: "›", openTitle: "Hide the file list", closedTitle: "Show the file list" },
     side: { toggle: "side-toggle", open: "›", closed: "‹", openTitle: "Hide the side panel", closedTitle: "Show the side panel" },
   };
+
+  // The side panel unfolded for something Tom asked to see in it (Ask Claude,
+  // a quote for it): whether it was folded. Only Tom's own actions unfold it,
+  // so a fold is kept over a reload with Ask Claude open.
+  function unfoldSide() {
+    if ($("app").dataset.side !== "collapsed") return false;
+    setCollapsed("side", false);
+    return true;
+  }
 
   function readCollapsed(bar) {
     try {
