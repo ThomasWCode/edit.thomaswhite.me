@@ -1113,9 +1113,10 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
     return [mediaType, width && height ? `${width}×${height}` : null, sizeText(size)].filter(Boolean).join(", ");
   }
 
-  // The image or video itself, or null (a PDF, or bytes not kept).
+  // The image or video itself, or null (a PDF, bytes not kept, or bytes on
+  // GitHub that couldn't be fetched: the file can still be reviewed).
   async function binaryMedia(entry) {
-    const url = await binaryUrl(entry);
+    const url = await binaryUrl(entry).catch(() => null);
     const { mediaType } = entry.binary;
     if (!url) return null;
     if (mediaType.startsWith("image/")) return h("img", { class: "binary-media", src: url, alt: `${entry.path} as Claude placed it` });
@@ -1173,7 +1174,9 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
     Object.assign(entry, { isNew: true, status: "ready", original: "", working: "", binary: { mediaType, size, width, height, location: false, sha } });
     entry.claude = { working: "", log: [], created: true, undoDepth: 0 };
     entries.set(path, entry);
-    await binaryUrl(entry);
+    // Its bytes only show it in the preview: a failed fetch leaves the file
+    // made all the same, shown once they come (at the next start, or on opening it).
+    await binaryUrl(entry).catch(() => null);
     pushUndo(entry);
     recordAction(entry, "Made by Prepare media", { reshaped: true, byClaude: true });
     afterChange(entry);

@@ -647,6 +647,38 @@ test("Prepare media, once Tom agrees: the placed original goes to editor-media, 
   expect(fake.commit(fake.head("edits")).author.name).not.toMatch(/\[bot\]/);
 });
 
+test("a copy Prepare media made still waits for review when its bytes can't be fetched for the preview, and outlives a reload", async ({ page }) => {
+  const fake = await createFake();
+  const anthropic = createFakeAnthropic({ turns: mediaTurns("Made the web copies.") });
+  await openEditor(page, fake, { beforeLoad: (page) => routeClaude(page, anthropic) });
+  // The fake's stand-in bytes for the 480-pixel copy; fetching them fails.
+  const sha = await gitBlobSha(new TextEncoder().encode("image Images/optimized/talk-480.webp 480x360"));
+  const blocked = (url) => new URL(url).pathname.endsWith(`/git/blobs/${sha}`);
+  await page.route(blocked, (route) => route.abort());
+  await page.locator("#claude-button").click();
+  await page.locator(".claude-picker").setInputFiles({ name: "talk.png", mimeType: "image/png", buffer: await squarePng(page, 40) });
+  await send(page, "Put this on the site with its web copies.");
+  await page.locator("#confirm-dialog .dialog-actions button", { hasText: "Send it" }).click();
+  await expect(page.locator(".claude-item--assistant .claude-text").last()).toHaveText("Made the web copies.", { timeout: 20_000 });
+  expect(mediaResult(anthropic).content).toContain("Images/optimized/talk-480.webp (image, 480×360, 1 KB): new, waiting for Tom's review.");
+
+  // Recorded as a working file: over a reload it still waits, and can be
+  // reviewed without its picture while the bytes still can't be fetched.
+  await page.reload();
+  const row = page.locator(".claude-review-file").filter({ has: page.locator('.claude-review-name[title="Images/optimized/talk-480.webp"]') });
+  await expect(row.locator(".file-badge--claude-flag")).toHaveText("new file");
+  await row.locator("button", { hasText: "Review" }).click();
+  const review = page.locator("#review-dialog");
+  await expect(review.locator(".dialog-actions button", { hasText: "Accept" })).toBeVisible();
+  await expect(review.locator(".binary-media")).toHaveCount(0);
+  await review.locator(".dialog-actions button", { hasText: "Close" }).click();
+
+  // Once they come, opening the file shows it.
+  await page.unroute(blocked);
+  await page.locator("#other-list .file-link", { hasText: "talk-480.webp" }).click();
+  await expect(page.locator("#binary-view .binary-media")).toBeVisible();
+});
+
 test("Prepare media declined: nothing goes to GitHub, and Claude is told so", async ({ page }) => {
   const fake = await createFake();
   const anthropic = createFakeAnthropic({ turns: mediaTurns("Tom said no, so the page still needs its copies.") });
