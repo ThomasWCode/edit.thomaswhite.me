@@ -24,7 +24,7 @@ test("every tracked top-level path is published on purpose or excluded", async (
     (entry) => !entry.startsWith(".") && !PUBLISHED.has(entry) && !exclude.has(entry),
   );
   assert.deepEqual(unaccounted, [], "add each path to _config.yml's exclude, or to PUBLISHED if the editor needs it");
-  for (const entry of ["docs/", "tests/", "worker/", "wrangler.toml", "AGENTS.md", "README.md", "dev/", "scripts/"]) {
+  for (const entry of ["docs/", "tests/", "worker/", "wrangler.toml", "AGENTS.md", "CLAUDE.md", "README.md", "dev/", "scripts/"]) {
     assert.ok(exclude.has(entry), `_config.yml must exclude ${entry}`);
   }
 });

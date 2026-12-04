@@ -5,6 +5,7 @@
 # on the publish allowlist nor in this list.
 exclude:
   - AGENTS.md
+  - CLAUDE.md
   - README.md
   - docs/
   - dev/
