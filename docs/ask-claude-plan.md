@@ -29,7 +29,7 @@ Planned on 4 December 2026 with Tom; being built in stages (see "Status"). When 
   - **A PDF is placed at the top level**, beside `Tom-White-CV.pdf`, not under `docs/`: the site's `_config.yml` leaves `docs/` out of the build, so a PDF there would never be published.
   - **The six-day close counts from when the first upload was sent**, not from when the conversation was last used: a `file_id` expires seven days after its upload, however recently it was used.
   - **Text uploads go inside the message**, not to the Files API: they are at most 200 KB, and inline they are cached with the conversation and kept readable in it.
-  - **Limits:** a PDF over 32 MB is refused at Attach (the Worker takes 32 MB at most, and a PDF is sent whole); `place_upload` refuses a file over 50 MB, as planned.
+  - **Limits:** a PDF over 31 MB is refused at Attach (the Worker takes 32 MB at most for the whole request, and a PDF is sent whole); `place_upload` refuses a file over 50 MB, as planned.
   - **HEIC photos are refused**, with a note to export them as JPEG (the risk below): only Safari can decode them, so Claude's copy can't be made elsewhere. They are recognised by their bytes too.
   - **GPS data in a photo is a warning and a review flag**, not a block, since Tom may mean to publish where a photo was taken. The copy Claude sees is re-encoded, so it carries no metadata.
   - **Sign out deletes the originals but not the Files API copies:** signed out, the editor can't reach the Worker, so the copies expire after their seven days. New conversation deletes both.

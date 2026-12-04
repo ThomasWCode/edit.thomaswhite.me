@@ -32,8 +32,8 @@ test("an upload's kind comes from its bytes, not its name", () => {
   assert.match(upload("renamed.jpg", bytes([0, 0, 0, 24], "ftypmif1")).reason, /HEIC/, "known by its bytes too");
   assert.match(upload("big.png", PNG, 101 * 1024 * 1024).reason, /over 100 MB/);
   // A PDF is sent whole through the Worker, which takes 32 MB at most.
-  assert.equal(upload("slides.pdf", bytes("%PDF-1.7"), 32 * 1024 * 1024).kind, "pdf");
-  assert.match(upload("slides.pdf", bytes("%PDF-1.7"), 32 * 1024 * 1024 + 1).reason, /over 32 MB/);
+  assert.equal(upload("slides.pdf", bytes("%PDF-1.7"), 31 * 1024 * 1024).kind, "pdf");
+  assert.match(upload("slides.pdf", bytes("%PDF-1.7"), 31 * 1024 * 1024 + 1).reason, /over 31 MB/);
   assert.match(upload("long.txt", bytes("x"), 201 * 1024).reason, /over 200 KB/);
   assert.equal(upload("app.exe", bytes("MZ")).kind, "refused");
 });

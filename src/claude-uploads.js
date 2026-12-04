@@ -16,8 +16,9 @@ export const MAX_FRAMES = 20;
 export const MAX_CONVERSATION_IMAGES = 80;
 export const MAX_UPLOAD_BYTES = 100 * 1024 * 1024;
 export const MAX_TEXT_BYTES = 200 * 1024;
-// A PDF goes to Claude as it is, through the Worker, which takes 32 MB at most.
-export const MAX_PDF_BYTES = 32 * 1024 * 1024;
+// A PDF goes to Claude as it is, through the Worker, which takes 32 MB at most
+// for the whole request: a megabyte is left for the multipart envelope.
+export const MAX_PDF_BYTES = 31 * 1024 * 1024;
 // The largest file placed on the site: GitHub warns above 50 MB and refuses above 100 MB.
 export const MAX_SITE_BYTES = 50 * 1024 * 1024;
 
@@ -75,7 +76,7 @@ export function classifyUpload({ name, size, bytes }) {
   if (sniffed && IMAGE_TYPES[sniffed]) return { kind: "image", mediaType: sniffed };
   if (sniffed && VIDEO_TYPES[sniffed]) return { kind: "video", mediaType: sniffed };
   if (sniffed === "application/pdf") {
-    if (size > MAX_PDF_BYTES) return { kind: "refused", reason: `${name} is over 32 MB, the most a PDF can be sent to Claude: send the pages that matter.` };
+    if (size > MAX_PDF_BYTES) return { kind: "refused", reason: `${name} is over 31 MB, the most a PDF can be sent to Claude: send the pages that matter.` };
     return { kind: "pdf", mediaType: sniffed };
   }
   if (TEXT_EXTENSIONS.has(extension)) {
