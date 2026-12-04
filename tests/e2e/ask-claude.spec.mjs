@@ -10,12 +10,13 @@ const view = (path, id = "toolu_1") => ({ type: "tool_use", id, name: "str_repla
 
 // The Worker's /claude route, answered by the scripted Anthropic in
 // dev/fake-anthropic.js. Each answer arrives whole, not streamed in pieces.
+// The body goes on as bytes: an upload is multipart, with binary parts.
 async function routeClaude(page, anthropic) {
   await page.route(`${WORKER}/claude/**`, async (route) => {
     const request = route.request();
-    const cors = { "Access-Control-Allow-Origin": request.headers().origin || "*", "Access-Control-Allow-Headers": "*", "Access-Control-Allow-Methods": "POST, OPTIONS" };
+    const cors = { "Access-Control-Allow-Origin": request.headers().origin || "*", "Access-Control-Allow-Headers": "*", "Access-Control-Allow-Methods": "POST, DELETE, OPTIONS" };
     if (request.method() === "OPTIONS") return route.fulfill({ status: 204, headers: cors });
-    const response = await anthropic.fetch(request.url(), { method: "POST", headers: request.headers(), body: request.postData() });
+    const response = await anthropic.fetch(request.url(), { method: request.method(), headers: request.headers(), body: request.postDataBuffer() ?? undefined });
     return route.fulfill({ status: response.status, headers: { ...Object.fromEntries(response.headers), ...cors }, body: await response.text() });
   });
 }
@@ -63,7 +64,7 @@ test("Ask Claude changes a page with its tools, shows the cost, and keeps the co
   expect(first.headers.get("x-api-key")).toBeNull();
   expect(first.body).toMatchObject({ model: "claude-opus-5-5", output_config: { effort: "medium" }, thinking: { type: "adaptive", display: "summarized" } });
   expect(first.body.system).toMatch(/^You are editing Tom White's personal website/);
-  expect(first.body.tools.map((tool) => tool.name)).toEqual(["str_replace_based_edit_tool", "search_site", "run_checks", "view_image"]);
+  expect(first.body.tools.map((tool) => tool.name)).toEqual(["str_replace_based_edit_tool", "search_site", "run_checks", "view_image", "place_upload"]);
   expect(first.body.messages).toEqual([
     { role: "user", content: [{ type: "text", text: "(Tom has index.html open in the editor.)\nMake the last line of the intro shorter." }] },
   ]);
@@ -314,6 +315,395 @@ test("a block is quoted from its toolbar into the next message, and a refused to
     text: "Quoted from index.html (a paragraph):\n<quote>\nPick whatever sounds a bit interesting.\n</quote>",
   });
   await expect(page.locator("#save-button")).toHaveText("Save");
+});
+
+test("an attached image is sent to Claude, placed by it, shown in the page, reviewed and saved as its exact bytes", async ({ page }) => {
+  const fake = await createFake();
+  const edit = (id, input) => ({ type: "tool_use", id, name: "str_replace_based_edit_tool", input });
+  const figure = '<img src="/Images/square.png" alt="A green square" width="40" height="30">';
+  const anthropic = createFakeAnthropic({
+    turns: [
+      {
+        content: [
+          { type: "tool_use", id: "toolu_1", name: "place_upload", input: { upload: "u1", path: "Images/square.png" } },
+          edit("toolu_2", { command: "str_replace", path: "index.html", old_str: LINE, new_str: `${LINE}\n${figure}` }),
+        ],
+        stop_reason: "tool_use",
+      },
+      { content: [{ type: "text", text: "Placed the square under the intro." }], stop_reason: "end_turn" },
+    ],
+  });
+  await openEditor(page, fake, { beforeLoad: (page) => routeClaude(page, anthropic) });
+  // A real 40×30 PNG, drawn by the browser.
+  const dataUrl = await page.evaluate(() => {
+    const canvas = document.createElement("canvas");
+    Object.assign(canvas, { width: 40, height: 30 });
+    const context = canvas.getContext("2d");
+    context.fillStyle = "#214e3b";
+    context.fillRect(0, 0, 40, 30);
+    return canvas.toDataURL("image/png");
+  });
+  const png = Buffer.from(dataUrl.split(",")[1], "base64");
+
+  await page.locator("#claude-button").click();
+  await page.locator(".claude-picker").setInputFiles({ name: "square.png", mimeType: "image/png", buffer: png });
+  await expect(page.locator(".claude-attach-chip")).toContainText("square.png");
+  await send(page, "Put this square under the intro.");
+  await expect(page.locator(".claude-item--assistant .claude-text").last()).toHaveText("Placed the square under the intro.");
+  await expect(page.locator(".claude-attach-chip")).toHaveCount(0);
+  await expect(page.locator(".claude-upload")).toHaveText(["u1: square.png"]);
+
+  // Sent through the Files API, then named and shown to Claude in Tom's message.
+  const [uploaded] = anthropic.requests.filter((request) => request.path.endsWith("/v1/files"));
+  expect(uploaded.method).toBe("POST");
+  const first = anthropic.requests.find((request) => request.body);
+  expect(first.body.messages[0].content.slice(0, 2)).toEqual([
+    { type: "text", text: "Upload u1: square.png (image/png, 1 KB, 40×30)." },
+    { type: "image", source: { type: "file", file_id: "file_fake1" } },
+  ]);
+  expect(first.body.tools.map((tool) => tool.name)).toContain("place_upload");
+
+  // The page shows the placed file from its bytes, before it is on the site.
+  const image = frame(page).locator('img[alt="A green square"]');
+  await expect(image).toHaveAttribute("src", /^blob:/);
+  await expect.poll(() => image.evaluate((element) => element.naturalWidth)).toBe(40);
+
+  // Reviewed: a new file is accepted only from its review, which shows it.
+  const row = (path) => page.locator(".claude-review-file").filter({ has: page.locator(`.claude-review-name[title="${path}"]`) });
+  await expect(row("Images/square.png").locator(".file-badge--claude-flag")).toHaveText("new file");
+  await row("Images/square.png").locator("button", { hasText: "Review" }).click();
+  const dialog = page.locator("#review-dialog");
+  await expect(dialog.locator(".binary-media")).toBeVisible();
+  await dialog.locator(".dialog-actions button", { hasText: "Accept" }).click();
+  await row("index.html").locator("button", { hasText: "Accept" }).click();
+  await expect(page.locator(".claude-review")).toBeHidden();
+
+  await page.locator("#save-button").click();
+  const save = page.locator("#save-dialog");
+  await expect(save.locator(".dialog-actions .button--primary")).toHaveText("Save 2 files");
+  await save.locator(".dialog-actions .button--primary").click();
+  await expect(save).toBeHidden();
+  await expect(page.locator("#save-button")).toHaveText("Save");
+  await expect(page.locator("#status-line")).not.toHaveText("Working on GitHub…");
+  expect(Buffer.from(fake.fileAt("edits", "Images/square.png"))).toEqual(png);
+  expect(fake.fileAt("edits", "index.html")).toContain(figure);
+  // Still shown from its bytes: the site has it only once published.
+  await expect(image).toHaveAttribute("src", /^blob:/);
+
+  // Saved, its bytes are GitHub's: Claude can still look at it.
+  anthropic.script([
+    { content: [{ type: "tool_use", id: "toolu_3", name: "view_image", input: { path: "Images/square.png" } }], stop_reason: "tool_use" },
+    { content: [{ type: "text", text: "Still green." }], stop_reason: "end_turn" },
+  ]);
+  await send(page, "Look at the square again.");
+  await expect(page.locator(".claude-item--assistant .claude-text").last()).toHaveText("Still green.");
+  const looked = anthropic.requests.at(-1).body.messages.at(-1).content.find((block) => block.type === "tool_result");
+  expect(looked.is_error).toBeFalsy();
+  expect(looked.content[1].source.data).toBe(png.toString("base64"));
+});
+
+// The keys of one of the file store's object stores (src/file-store.js).
+const fileStoreKeys = (page, name) =>
+  page.evaluate(
+    (name) =>
+      new Promise((resolve) => {
+        const request = globalThis.indexedDB.open("siteEditor.files", 1);
+        request.onsuccess = () => {
+          const keys = request.result.transaction(name).objectStore(name).getAllKeys();
+          keys.onsuccess = () => resolve(keys.result.map(String));
+        };
+      }),
+    name,
+  );
+
+test("a placed file outlives a reload, Reject removes its bytes, and New conversation deletes the upload", async ({ page }) => {
+  const fake = await createFake();
+  const anthropic = createFakeAnthropic({
+    turns: [
+      { content: [{ type: "tool_use", id: "toolu_1", name: "place_upload", input: { upload: "u1", path: "Images/notes.png" } }], stop_reason: "tool_use" },
+      { content: [{ type: "text", text: "Placed it." }], stop_reason: "end_turn" },
+    ],
+  });
+  await openEditor(page, fake, { beforeLoad: (page) => routeClaude(page, anthropic) });
+  const dataUrl = await page.evaluate(() => {
+    const canvas = document.createElement("canvas");
+    Object.assign(canvas, { width: 20, height: 20 });
+    return canvas.toDataURL("image/png");
+  });
+  await page.locator("#claude-button").click();
+  await page.locator(".claude-picker").setInputFiles({ name: "notes.png", mimeType: "image/png", buffer: Buffer.from(dataUrl.split(",")[1], "base64") });
+  await send(page, "Place this as Images/notes.png.");
+  await expect(page.locator(".claude-item--assistant .claude-text").last()).toHaveText("Placed it.");
+  expect(await fileStoreKeys(page, "uploads")).toHaveLength(1);
+  expect(await fileStoreKeys(page, "working")).toEqual([expect.stringMatching(/:Images\/notes\.png$/)]);
+
+  // Over a reload the file still waits for review, its bytes still shown.
+  await page.reload();
+  await expect(page.locator(".claude-review h3")).toHaveText("Claude's changes (1 file)");
+  await page.locator("#other-list .file-link").click();
+  await expect(page.locator("#binary-view .binary-media")).toBeVisible();
+  await expect(page.locator("#binary-view")).toContainText("Images/notes.png: image/png");
+
+  // Rejected: the file and its bytes go.
+  const row = page.locator(".claude-review-file").filter({ has: page.locator('.claude-review-name[title="Images/notes.png"]') });
+  await row.locator("button", { hasText: "Review" }).click();
+  await page.locator("#review-dialog .dialog-actions button", { hasText: "Reject" }).click();
+  await expect(page.locator(".claude-review")).toBeHidden();
+  await expect(page.locator("#other-list .file-link")).toHaveCount(0);
+  await expect.poll(() => fileStoreKeys(page, "working")).toEqual([]);
+
+  // New conversation deletes the upload from Anthropic and from the browser.
+  await page.locator(".claude-actions button", { hasText: "New conversation" }).click();
+  await page.locator("#confirm-dialog .dialog-actions .button--primary").click();
+  await expect.poll(() => anthropic.requests.filter((request) => request.method === "DELETE").map((request) => request.path)).toEqual(["/claude/v1/files/file_fake1"]);
+  await expect.poll(() => fileStoreKeys(page, "uploads")).toEqual([]);
+});
+
+// A square PNG of `size` pixels, drawn by the browser.
+const squarePng = async (page, size) =>
+  Buffer.from(
+    (
+      await page.evaluate((size) => {
+        const canvas = document.createElement("canvas");
+        Object.assign(canvas, { width: size, height: size });
+        return canvas.toDataURL("image/png");
+      }, size)
+    ).split(",")[1],
+    "base64",
+  );
+
+test("two tabs sharing a conversation keep each upload's own original, so Claude places the file it saw", async ({ page, context }) => {
+  const fake = await createFake();
+  const said = (text) => ({ content: [{ type: "text", text }], stop_reason: "end_turn" });
+  const first = createFakeAnthropic({
+    turns: [said("Got it."), { content: [{ type: "tool_use", id: "toolu_1", name: "place_upload", input: { upload: "u1", path: "Images/first.png" } }], stop_reason: "tool_use" }, said("Placed it.")],
+  });
+  const second = createFakeAnthropic({ turns: [said("Got it too.")] });
+  await openEditor(page, fake, { beforeLoad: (page) => routeClaude(page, first) });
+  const other = await context.newPage();
+  await openEditor(other, fake, { beforeLoad: (page) => routeClaude(page, second) });
+
+  // Each tab names its upload u1: the conversation each holds has none yet.
+  await page.locator("#claude-button").click();
+  await page.locator(".claude-picker").setInputFiles({ name: "first.png", mimeType: "image/png", buffer: await squarePng(page, 20) });
+  await send(page, "Keep this one.");
+  await expect(page.locator(".claude-item--assistant .claude-text").last()).toHaveText("Got it.");
+  await other.locator("#claude-button").click();
+  await other.locator(".claude-picker").setInputFiles({ name: "second.png", mimeType: "image/png", buffer: await squarePng(other, 30) });
+  await send(other, "And this one.");
+  await expect(other.locator(".claude-item--assistant .claude-text").last()).toHaveText("Got it too.");
+  await expect(other.locator(".claude-upload")).toHaveText(["u1: second.png"]);
+
+  // The first tab's u1 is still its own 20-pixel square.
+  await send(page, "Place it as Images/first.png.");
+  await expect(page.locator(".claude-item--assistant .claude-text").last()).toHaveText("Placed it.");
+  await page.locator("#other-list .file-link").click();
+  await expect.poll(() => page.locator("#binary-view .binary-media").evaluate((element) => element.naturalWidth)).toBe(20);
+  expect(await fileStoreKeys(page, "uploads")).toHaveLength(2);
+});
+
+test("a duplicated tab takes an id of its own: it starts with the placed files it was copied with, and never sweeps the other tab's", async ({ page, context }) => {
+  const fake = await createFake();
+  const anthropic = createFakeAnthropic({
+    turns: [
+      { content: [{ type: "tool_use", id: "toolu_1", name: "place_upload", input: { upload: "u1", path: "Images/kept.png" } }], stop_reason: "tool_use" },
+      { content: [{ type: "text", text: "Placed it." }], stop_reason: "end_turn" },
+    ],
+  });
+  await openEditor(page, fake, { beforeLoad: (page) => routeClaude(page, anthropic) });
+  await page.locator("#claude-button").click();
+  await page.locator(".claude-picker").setInputFiles({ name: "kept.png", mimeType: "image/png", buffer: await squarePng(page, 20) });
+  await send(page, "Place it as Images/kept.png.");
+  await expect(page.locator(".claude-item--assistant .claude-text").last()).toHaveText("Placed it.");
+  const id = await page.evaluate(() => globalThis.sessionStorage.getItem("siteEditor.tab"));
+  const kept = expect.stringMatching(new RegExp(`:${id}:Images/kept\\.png$`));
+  await expect.poll(() => fileStoreKeys(page, "working")).toEqual([kept]);
+
+  // A tab duplicated before the file was placed: the same id, no working
+  // copy naming it. Its start (and a reload) leaves the first tab's file be.
+  const early = await context.newPage();
+  await early.addInitScript((id) => {
+    if (globalThis.sessionStorage.getItem("test.seeded")) return;
+    globalThis.sessionStorage.setItem("siteEditor.tab", id);
+    globalThis.sessionStorage.setItem("test.seeded", "1");
+  }, id);
+  await openEditor(early, fake);
+  await early.reload();
+  await expect(frame(early).locator("h1")).toHaveText("Hi, I’m Tom.");
+  expect(await fileStoreKeys(page, "working")).toContainEqual(kept);
+  expect(await early.evaluate(() => globalThis.sessionStorage.getItem("siteEditor.tab"))).not.toBe(id);
+
+  // A tab duplicated after: all of its sessionStorage, so it has the file too,
+  // shown from bytes of its own.
+  const copied = await page.evaluate(() => Object.entries(globalThis.sessionStorage));
+  const late = await context.newPage();
+  await late.addInitScript((copied) => {
+    if (globalThis.sessionStorage.getItem("test.seeded")) return;
+    for (const [key, value] of copied) globalThis.sessionStorage.setItem(key, value);
+    globalThis.sessionStorage.setItem("test.seeded", "1");
+  }, copied);
+  await openEditor(late, fake);
+  const lateId = await late.evaluate(() => globalThis.sessionStorage.getItem("siteEditor.tab"));
+  expect(lateId).not.toBe(id);
+  await late.locator("#other-list .file-link").click();
+  await expect.poll(() => late.locator("#binary-view .binary-media").evaluate((element) => element.naturalWidth)).toBe(20);
+  await expect.poll(() => fileStoreKeys(page, "working")).toEqual(expect.arrayContaining([kept, expect.stringMatching(new RegExp(`:${lateId}:Images/kept\\.png$`))]));
+
+  // The first tab still has its file over a reload.
+  await page.reload();
+  await page.locator("#other-list .file-link").click();
+  await expect.poll(() => page.locator("#binary-view .binary-media").evaluate((element) => element.naturalWidth)).toBe(20);
+});
+
+test("view_image shows a placed image larger than Claude may see scaled down, as the history keeps it", async ({ page }) => {
+  const fake = await createFake();
+  const anthropic = createFakeAnthropic({
+    turns: [
+      { content: [{ type: "tool_use", id: "toolu_1", name: "place_upload", input: { upload: "u1", path: "Images/wide.png" } }], stop_reason: "tool_use" },
+      { content: [{ type: "tool_use", id: "toolu_2", name: "view_image", input: { path: "Images/wide.png" } }], stop_reason: "tool_use" },
+      { content: [{ type: "text", text: "Seen it." }], stop_reason: "end_turn" },
+    ],
+  });
+  await openEditor(page, fake, { beforeLoad: (page) => routeClaude(page, anthropic) });
+  const wide = Buffer.from(
+    (
+      await page.evaluate(() => {
+        const canvas = document.createElement("canvas");
+        Object.assign(canvas, { width: 3000, height: 20 });
+        return canvas.toDataURL("image/png");
+      })
+    ).split(",")[1],
+    "base64",
+  );
+  await page.locator("#claude-button").click();
+  await page.locator(".claude-picker").setInputFiles({ name: "wide.png", mimeType: "image/png", buffer: wide });
+  await send(page, "Place this and look at it.");
+  await expect(page.locator(".claude-item--assistant .claude-text").last()).toHaveText("Seen it.");
+  const looked = anthropic.requests.at(-1).body.messages.at(-1).content.find((block) => block.type === "tool_result");
+  expect(looked.content[0].text).toMatch(/, shown scaled down to 2576×17\)$/);
+  // A PNG's width and height are in its IHDR chunk, from byte 16.
+  const shown = Buffer.from(looked.content[1].source.data, "base64");
+  expect([shown.readUInt32BE(16), shown.readUInt32BE(20)]).toEqual([2576, 17]);
+  // The placed file itself keeps every pixel.
+  await page.locator("#other-list .file-link").click();
+  await expect.poll(() => page.locator("#binary-view .binary-media").evaluate((element) => element.naturalWidth)).toBe(3000);
+});
+
+test("a pasted picture is attached, but text copied with a picture of it (as Word and Excel copy) pastes as text", async ({ page }) => {
+  const fake = await createFake();
+  await openEditor(page, fake, { beforeLoad: (page) => routeClaude(page, createFakeAnthropic()) });
+  await page.locator("#claude-button").click();
+  const png = [...(await squarePng(page, 10))];
+  // Whether the box let the paste through as text (its default).
+  const paste = (text) =>
+    page.locator(".claude-input").evaluate(
+      (input, [png, text]) => {
+        const data = new DataTransfer();
+        if (text) data.setData("text/plain", text);
+        data.items.add(new globalThis.File([new Uint8Array(png)], "image.png", { type: "image/png" }));
+        const event = new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true });
+        input.dispatchEvent(event);
+        return !event.defaultPrevented;
+      },
+      [png, text],
+    );
+  expect(await paste("Quarterly results")).toBe(true);
+  await expect(page.locator(".claude-attach-chip")).toHaveCount(0);
+  expect(await paste(null)).toBe(false);
+  await expect(page.locator(".claude-attach-chip")).toContainText("image.png");
+});
+
+test("a placed file whose bytes weren't kept over a reload can be discarded, and stays gone", async ({ page }) => {
+  const fake = await createFake();
+  const path = "Images/lost.png";
+  const { owner, repo } = activeTarget();
+  const key = `siteEditor.working.v1:${owner}/${repo}:${path}`;
+  // Its record, without its bytes (IndexedDB refused them, then a reload).
+  const record = JSON.stringify({ loadedSha: null, original: "", working: "", log: [], isNew: true, binary: { mediaType: "image/png", size: 100, width: 2, height: 2, location: false } });
+  await openEditor(page, fake, {
+    beforeLoad: (page) =>
+      page.addInitScript(([key, record]) => {
+        if (globalThis.sessionStorage.getItem("test.seeded")) return;
+        globalThis.sessionStorage.setItem(key, record);
+        globalThis.sessionStorage.setItem("test.seeded", "1");
+      }, [key, record]),
+  });
+  await page.locator("#other-list .file-link").click();
+  await expect(page.locator("#discard-button")).toBeEnabled();
+  await page.locator("#discard-button").click();
+  await page.locator("#confirm-dialog .dialog-actions button", { hasText: "Discard changes" }).click();
+  await expect(page.locator("#other-list .file-link")).toHaveCount(0);
+  expect(await page.evaluate((key) => globalThis.sessionStorage.getItem(key), key)).toBeNull();
+  await page.reload();
+  await expect(frame(page).locator("h1")).toHaveText("Hi, I’m Tom.");
+  await expect(page.locator("#other-list .file-link")).toHaveCount(0);
+});
+
+// How many uploads the stored conversation names.
+const storedUploads = (page) =>
+  page.evaluate(
+    () =>
+      new Promise((resolve) => {
+        const request = globalThis.indexedDB.open("siteEditor.claude", 1);
+        request.onsuccess = () => {
+          const all = request.result.transaction("conversations").objectStore("conversations").getAll();
+          all.onsuccess = () => resolve(all.result.reduce((count, conversation) => count + conversation.uploads.length, 0));
+        };
+      }),
+  );
+
+// Moves every upload of the stored conversation `ms` into the past.
+const ageUploads = (page, ms) =>
+  page.evaluate(
+    (ms) =>
+      new Promise((resolve) => {
+        const request = globalThis.indexedDB.open("siteEditor.claude", 1);
+        request.onsuccess = () => {
+          const transaction = request.result.transaction("conversations", "readwrite");
+          const cursor = transaction.objectStore("conversations").openCursor();
+          cursor.onsuccess = () => {
+            if (!cursor.result) return;
+            const conversation = cursor.result.value;
+            for (const upload of conversation.uploads) upload.sentAt -= ms;
+            cursor.result.update(conversation);
+            cursor.result.continue();
+          };
+          transaction.oncomplete = () => resolve();
+        };
+      }),
+    ms,
+  );
+
+test("a conversation with only an attached text file stays open past a week; one with an image closes", async ({ page }) => {
+  const fake = await createFake();
+  const said = (text) => ({ content: [{ type: "text", text }], stop_reason: "end_turn" });
+  const anthropic = createFakeAnthropic({ turns: [said("Read it."), said("Seen it.")] });
+  await openEditor(page, fake, { beforeLoad: (page) => routeClaude(page, anthropic) });
+  const week = 7 * 24 * 60 * 60 * 1000;
+  const sendButton = page.locator(".claude-actions button", { hasText: "Send" });
+
+  await page.locator("#claude-button").click();
+  await page.locator(".claude-picker").setInputFiles({ name: "notes.txt", mimeType: "text/plain", buffer: Buffer.from("Some notes.\n") });
+  await send(page, "Read my notes.");
+  await expect(page.locator(".claude-item--assistant .claude-text").last()).toHaveText("Read it.");
+  // The text is in the message itself: nothing of it expires.
+  await expect.poll(() => storedUploads(page)).toBe(1);
+  await ageUploads(page, week);
+  await page.reload();
+  await expect(page.locator(".claude-upload").first()).toBeVisible();
+  await expect(page.locator(".claude-closed")).toBeHidden();
+  await expect(sendButton).toBeEnabled();
+
+  // An image goes through the Files API, which keeps it a week.
+  await page.locator(".claude-picker").setInputFiles({ name: "square.png", mimeType: "image/png", buffer: await squarePng(page, 20) });
+  await send(page, "And this.");
+  await expect(page.locator(".claude-item--assistant .claude-text").last()).toHaveText("Seen it.");
+  await expect.poll(() => storedUploads(page)).toBe(2);
+  await ageUploads(page, week);
+  await page.reload();
+  await expect(page.locator(".claude-upload").first()).toBeVisible();
+  await expect(page.locator(".claude-closed")).toBeVisible();
+  await expect(sendButton).toBeDisabled();
 });
 
 // A file's blob held back until `release()`, so a test can act while it loads.

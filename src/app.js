@@ -37,13 +37,14 @@ import {
   setNowUpdated,
   updatedLabel,
 } from "./edits.js";
-import { GitHubError } from "./github-client.js";
+import { bytesToBase64, GitHubError } from "./github-client.js";
 import { newPostSource, normaliseMarkdown, recordSlugs } from "./markdown-files.js";
 import { attribute, blockText, buildPageModel, collapse, EDITOR_DRAFT_KINDS, pageTitle, previousElementSibling, textOf } from "./page-model.js";
 import { createPreview } from "./preview.js";
 import { BusyError, createPublishFlow, SaveConflictError } from "./publish-flow.js";
 import { fallbackLabel, fileKind, isPublishedHtml, labelFromTitle, liveUrl, markdownFiles, movesBaselines, readOnlyReason, sortPages } from "./site-files.js";
 import { addAfter, removalInfo, removeBlock } from "./structure.js";
+import { viewableImage } from "./upload-media.js";
 import { createWorkingStore } from "./working-store.js";
 
 const POLL_MS = 30_000;
@@ -89,9 +90,11 @@ export function describeError(error, target) {
 
 // `suggest(kind, changes)` asks for an AI suggestion (src/suggest.js); null
 // hides the "Suggest with AI" buttons.
-// `claude` is { getClient, store } for Ask Claude (editor.js), or null without it.
+// `claude` is { getClient, store, files } for Ask Claude (editor.js), or null without it.
 export function createApp({ target, client, user, onSignedOut, suggest = null, claude = null }) {
   const store = createWorkingStore({ storage: sessionStorage, target });
+  // Uploads, and the bytes of binary working files (file-store.js).
+  const files = claude?.files ?? null;
   const entries = new Map();
   let currentPath = null;
   let selection = null;
@@ -127,6 +130,8 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
     wrap: $("frame-wrap"),
     assetsOrigin: target.assets,
     editorOrigin: location.origin,
+    // Files Claude placed, shown from their bytes until they are published.
+    localFiles: () => binaryUrls,
     onCommit: commitBlock,
     onSelect: (next) => {
       selection = next;
@@ -149,6 +154,10 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
 
   const current = () => (currentPath ? entries.get(currentPath) : null);
   const isDirty = (entry) => entry.status === "ready" && (entry.isNew || entry.working !== entry.original);
+  // A new file that couldn't be restored (a placed file whose bytes weren't
+  // kept over a reload): nothing to save, but Discard clears it.
+  const isStranded = (entry) => entry.isNew && entry.status === "error";
+  const canDiscard = (entry) => isDirty(entry) || isStranded(entry);
   const dirtyEntries = () => [...entries.values()].filter(isDirty);
   const pageEntries = () => [...entries.values()].filter((entry) => entry.kind === "page" && entry.status !== "gone");
 
@@ -171,6 +180,10 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
       error: null,
       // Before Claude's first change, while it waits for Tom's review: { working, log }.
       claude: null,
+      // A binary working file (kind "binary", always new: place_upload never
+      // replaces a file): { mediaType, size, width, height, location }. Its
+      // bytes are in the file store (file-store.js); working and original stay "".
+      binary: null,
     };
   }
 
@@ -203,8 +216,9 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
         continue;
       }
       if (record.isNew) {
-        const entry = entries.get(path) || makeEntry(path, fileKind(target, path), null);
+        const entry = entries.get(path) || makeEntry(path, record.binary ? "binary" : fileKind(target, path), null);
         entry.isNew = true;
+        if (record.binary) entry.binary = record.binary;
         next.set(path, entry);
       } else {
         const entry = goneEntry(path, record);
@@ -246,6 +260,9 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
           if (title) entry.label = labelFromTitle(title);
         }
         restoreFromStore(entry);
+        // A placed file whose bytes are gone (IndexedDB unavailable, then a
+        // reload) can't be saved: an error, which Discard clears.
+        if (entry.kind === "binary" && !(await binaryOf(entry))) throw new Error(`${entry.path}'s bytes weren't kept over the reload: discard it and ask Claude to place it again.`);
         entry.status = "ready";
       } catch (error) {
         if (error instanceof SignedOutError) throw error;
@@ -299,7 +316,9 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
   }
 
   function storedRecord(entry, working = entry.working) {
-    return { loadedSha: entry.loadedSha, original: entry.original, working, log: entry.log, isNew: entry.isNew, stale: entry.stale, claude: entry.claude };
+    const record = { loadedSha: entry.loadedSha, original: entry.original, working, log: entry.log, isNew: entry.isNew, stale: entry.stale, claude: entry.claude };
+    if (entry.binary) record.binary = entry.binary;
+    return record;
   }
 
   function persist(entry) {
@@ -544,6 +563,7 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
   async function dropNewFile(entry) {
     store.remove(entry.path);
     entries.delete(entry.path);
+    if (entry.kind === "binary") forgetBinary(entry.path);
     renderFileList();
     renderTopbar();
     renderClaudeReview();
@@ -553,7 +573,7 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
   async function discardPage() {
     preview.finishEditing();
     const entry = current();
-    if (!entry || !isDirty(entry)) return;
+    if (!entry || !canDiscard(entry)) return;
     const confirmed = await confirmAction($("confirm-dialog"), {
       title: "Discard this page's changes?",
       message: `Every unsaved change to ${entry.label} goes back to how it is on GitHub.`,
@@ -885,6 +905,7 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
     const entry = entries.get(path);
     renderFileList();
     renderStageBar();
+    $("binary-view").hidden = true;
     if (entry.status === "gone") {
       // Its edited text, to copy from; nothing here can be saved.
       $("frame-wrap").hidden = true;
@@ -908,14 +929,21 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
     if (entry.status === "error") {
       stageMessage(describeError(entry.error, target), "error");
       renderPanel();
+      // Discard, for a new file that couldn't be restored.
+      renderTopbar();
       return;
     }
     stageMessage("");
+    $("binary-view").hidden = entry.kind !== "binary";
     if (entry.kind === "page") {
       $("markdown-editor").hidden = true;
       $("frame-wrap").hidden = false;
       await preview.render(entry.model, { keepScroll: false });
       preview.setChangedKeys(changedKeys(entry));
+    } else if (entry.kind === "binary") {
+      $("frame-wrap").hidden = true;
+      $("markdown-editor").hidden = true;
+      $("binary-view").replaceChildren(await binaryPreview(entry));
     } else {
       $("frame-wrap").hidden = true;
       const editor = $("markdown-editor");
@@ -942,7 +970,7 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
   // The text box (Markdown and other text files) into its file.
   function syncMarkdown() {
     const entry = current();
-    if (!entry || entry.kind === "page" || entry.status !== "ready" || textShown !== entry.path) return;
+    if (!entry || entry.kind === "page" || entry.kind === "binary" || entry.status !== "ready" || textShown !== entry.path) return;
     const value = $("markdown-editor").value;
     if (value !== entry.working) {
       pushUndo(entry);
@@ -985,9 +1013,114 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
   }
 
   async function claudeReadImage(path) {
-    const sha = flow.state.files.get(path);
-    if (!sha) throw new Error(`${path} isn't on GitHub yet.`);
-    return client.getBlobBase64(sha);
+    const entry = entries.get(path);
+    let image = null;
+    // A placed file's own bytes until it is saved; then GitHub's.
+    if (entry && entry.kind === "binary") {
+      const kept = await binaryOf(entry);
+      if (kept) image = { blob: kept.blob, mediaType: entry.binary.mediaType };
+      else if (entry.isNew) throw new Error(`${path}'s bytes weren't kept.`);
+    }
+    if (!image) {
+      const sha = flow.state.files.get(path);
+      if (!sha) throw new Error(`${path} isn't on GitHub yet.`);
+      const { data } = await client.getBlobBase64(sha);
+      image = { blob: new Blob([Uint8Array.from(atob(data), (char) => char.charCodeAt(0))]) };
+    }
+    // Scaled down past the size Claude may be shown (upload-media.js).
+    const shown = await viewableImage(image.blob, image.mediaType);
+    const bytes = new Uint8Array(await shown.blob.arrayBuffer());
+    return { mediaType: shown.mediaType, data: bytesToBase64(bytes), bytes: bytes.length, width: shown.width, height: shown.height, scaled: shown.scaled };
+  }
+
+  // ---- Binary working files (place_upload) ----------------------------------------
+  //
+  // Always new files, their bytes in the file store until Save, Reject or
+  // Discard; a blob: URL per file shows them in the stage and the preview.
+
+  const binaryUrls = new Map();
+
+  async function binaryOf(entry) {
+    return files ? files.working.get(entry.path) : null;
+  }
+
+  // A saved file keeps its blob: URL for the tab: the preview loads the site
+  // as published, which has it only after Publish.
+  function forgetBinary(path, { keepUrl = false } = {}) {
+    const url = binaryUrls.get(path);
+    if (url && !keepUrl) {
+      URL.revokeObjectURL(url);
+      binaryUrls.delete(path);
+    }
+    files?.working.remove(path);
+  }
+
+  // Each binary working file's blob: URL, made before the preview is drawn.
+  async function binaryUrlsReady() {
+    for (const entry of entries.values()) if (entry.kind === "binary") await binaryUrl(entry).catch(() => null);
+  }
+
+  // At start: placed files no working copy names any more (see file-store.js).
+  function sweepBinaries() {
+    const keep = new Set([...entries.values()].filter((entry) => entry.kind === "binary").map((entry) => entry.path));
+    files?.sweep(keep).catch(() => {});
+  }
+
+  async function binaryUrl(entry) {
+    if (!binaryUrls.has(entry.path)) {
+      const kept = await binaryOf(entry);
+      if (!kept) return null;
+      binaryUrls.set(entry.path, URL.createObjectURL(kept.blob));
+    }
+    return binaryUrls.get(entry.path);
+  }
+
+  function binarySummary(entry) {
+    const { mediaType, size, width, height } = entry.binary;
+    const bytes = size >= 1024 * 1024 ? `${(size / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(size / 1024))} KB`;
+    return [mediaType, width && height ? `${width}×${height}` : null, bytes].filter(Boolean).join(", ");
+  }
+
+  // The image or video itself, or null (a PDF, or bytes not kept).
+  async function binaryMedia(entry) {
+    const url = await binaryUrl(entry);
+    const { mediaType } = entry.binary;
+    if (!url) return null;
+    if (mediaType.startsWith("image/")) return h("img", { class: "binary-media", src: url, alt: `${entry.path} as Claude placed it` });
+    if (mediaType.startsWith("video/")) return h("video", { class: "binary-media", src: url, controls: true, muted: true });
+    return null;
+  }
+
+  // The file as Tom sees it in the stage: the file itself, and what it is.
+  async function binaryPreview(entry) {
+    const { location } = entry.binary;
+    return h(
+      "div",
+      { class: "binary-preview" },
+      await binaryMedia(entry),
+      h("p", { class: "small" }, `${entry.path}: ${binarySummary(entry)}. A new file, saved as these exact bytes.`),
+      location ? h("p", { class: "notice notice--warning" }, "This file holds GPS location data: saved as it is, the site would publish where it was taken or filmed. Remove the location before saving (strip it locally and upload again).") : null,
+    );
+  }
+
+  // place_upload: a new binary working file from an upload, waiting for
+  // review as Claude's other changes do.
+  async function placeBinary(path, { blob, mediaType, size, width = null, height = null, location = false }) {
+    if (!files) throw new Error("Uploads aren't available here.");
+    if (entries.has(path) || flow.state.files.has(path)) throw new Error(`${path} already exists.`);
+    const kept = await files.working.put(path, { blob, mediaType, size, width, height, location });
+    const entry = makeEntry(path, "binary", null);
+    Object.assign(entry, { isNew: true, status: "ready", original: "", working: "", binary: { mediaType, size, width, height, location } });
+    entry.claude = { working: "", log: [], created: true, undoDepth: 0 };
+    entries.set(path, entry);
+    await binaryUrl(entry);
+    pushUndo(entry);
+    recordAction(entry, "Placed by Claude", { reshaped: true, byClaude: true });
+    // The open page may already name the file Claude has just placed.
+    const shown = current();
+    if (shown && shown.kind === "page" && shown.status === "ready") await preview.render(shown.model);
+    afterChange(entry);
+    if (!kept) toast(`${path} is kept for this tab only: the browser's storage refused it, so a reload loses it.`, "warning");
   }
 
   // A change by Claude: the file's text before Claude's first change waits in
@@ -1064,6 +1197,8 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
         for (const finding of asClaudeChange(checkPage(entry.model, entry.originalModel, context))) {
           findings.push({ path: entry.path, level: finding.level, message: finding.line ? `line ${finding.line}: ${finding.message}` : finding.message });
         }
+      } else if (entry.kind === "binary") {
+        if (entry.binary.location) findings.push({ path: entry.path, level: "warn", message: "It holds GPS location data, which the site would publish." });
       } else if (!entry.working.trim()) {
         findings.push({ path: entry.path, level: "block", message: "This file is empty." });
       }
@@ -1082,6 +1217,8 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
     writeText: applyClaudeChange,
     readImage: claudeReadImage,
     runChecks: claudeChecks,
+    // The panel adds upload(id) and placeUpload(id, path) over this.
+    placeBinary,
   };
 
   // ---- Checks and Save -------------------------------------------------------------
@@ -1180,9 +1317,13 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
           ? madeByClaude(entry)
             ? asClaudeChange(checkPage(entry.model, entry.originalModel, context))
             : checkPage(entry.model, entry.originalModel, context)
-          : entry.working.trim()
-            ? []
-            : [emptyFile],
+          : entry.kind === "binary"
+            ? entry.binary.location
+              ? [{ level: "warn", code: "location", message: "This file holds GPS location data: saved, the site would publish where it was taken.", key: null, line: null }]
+              : []
+            : entry.working.trim()
+              ? []
+              : [emptyFile],
     }));
     const siteFindings = checkSite(checkedModels(true), { slugs: recordSlugsNow(true) });
     for (const entry of unreadable) {
@@ -1371,14 +1512,16 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
     for (const { entry, findings } of results) {
       const text = entry.kind === "markdown" ? normaliseMarkdown(entry.working) : entry.working;
       const counts = countLineChanges(entry.original || "", text);
+      // A placed file has no lines: what it is instead.
+      const binary = entry.kind === "binary";
       sections.push(
         h(
           "section",
           { class: "save-file" },
-          h("h3", {}, entry.label, " ", h("span", { class: "small" }, `${entry.path} · +${counts.added} −${counts.removed} lines${entry.isNew ? " · new file" : ""}`)),
+          h("h3", {}, entry.label, " ", h("span", { class: "small" }, binary ? `${binarySummary(entry)} · new file` : `${entry.path} · +${counts.added} −${counts.removed} lines${entry.isNew ? " · new file" : ""}`)),
           findings.length ? h("ul", { class: "finding-list" }, findings.map((finding) => findingItem(finding, entry, close))) : null,
           entry.log.length ? h("ul", { class: "change-list" }, entry.log.map((item) => changeItem(item))) : null,
-          h("details", { class: "hunks" }, h("summary", {}, "The lines that change"), hunksView(entry.original || "", text)),
+          binary ? null : h("details", { class: "hunks" }, h("summary", {}, "The lines that change"), hunksView(entry.original || "", text)),
         ),
       );
     }
@@ -1440,13 +1583,23 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
       undo: new Set(entry.undo),
     }));
     try {
-      const { files } = await flow.save(
-        changes.map(({ path, text, loadedSha }) => ({ path, text, loadedSha })),
-        message ? commitText(message) : commitMessageFor(describeEntries(dirty)),
-      );
+      // A placed file goes as its bytes, made into a blob first (publish-flow.js).
+      const sent = [];
+      for (const { entry, path, text, loadedSha } of changes) {
+        if (entry.kind !== "binary") {
+          sent.push({ path, text, loadedSha });
+          continue;
+        }
+        const kept = await binaryOf(entry);
+        if (!kept) throw new Error(`${path}'s bytes weren't kept, so it can't be saved: discard it and ask Claude to place it again.`);
+        sent.push({ path, bytes: new Uint8Array(await kept.blob.arrayBuffer()), loadedSha });
+      }
+      const { files: shas } = await flow.save(sent, message ? commitText(message) : commitMessageFor(describeEntries(dirty)));
       for (const change of changes) {
         const { entry, text } = change;
-        entry.loadedSha = files.get(entry.path);
+        entry.loadedSha = shas.get(entry.path);
+        // Saved: its bytes are on GitHub now.
+        if (entry.kind === "binary") forgetBinary(entry.path, { keepUrl: true });
         entry.original = text;
         entry.isNew = false;
         if (entry.working === change.working) {
@@ -1852,7 +2005,7 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
     publish.disabled = count > 0 || waiting.length > 0 || state.busy || claudeBusy || (!state.pr && state.aheadBy === 0 && state.phase !== "published");
     const entry = current();
     $("undo-button").disabled = !entry || !entry.undo.length || claudeBusy;
-    $("discard-button").disabled = !entry || !isDirty(entry) || claudeBusy;
+    $("discard-button").disabled = !entry || !canDiscard(entry) || claudeBusy;
 
     let status;
     if (state.busy) status = state.notice || "Working on GitHub…";
@@ -1929,6 +2082,7 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
       confirm: (options) => confirmAction($("confirm-dialog"), options),
       toast,
       review: claudeReview,
+      files,
     });
     renderClaudeReview();
     claudePanel.onOpenChange((open) => {
@@ -1988,6 +2142,7 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
         label: entry.kind === "page" ? "new page" : "new file",
         note: entry.kind === "page" ? `A new page: it must start with the site's front matter and be listed in ${PAGE_MANIFEST}.` : "A new file.",
       });
+      if (entry.binary?.location) flags.push({ label: "location", note: "This file holds GPS location data: saved, the site would publish where it was taken." });
     } else if (entry.kind === "page" && entry.model && entry.originalModel) {
       const codes = new Set(checkPage(entry.model, entry.originalModel, checkContext()).map((finding) => finding.code));
       if (codes.has("outside-main")) flags.push({ label: "outside main", note: "Claude changed the page outside its main content: the header, the footer or <head>." });
@@ -2041,6 +2196,15 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
     // Typing (or an Undo) since Claude's last change shows in the lines below
     // as Claude's, and Reject takes it back with them.
     const changedSince = Boolean(entry.claude.mixed) || (typeof entry.claude.text === "string" && entry.working !== entry.claude.text);
+    // A placed file: the file itself (its notes come with the flags).
+    const what =
+      entry.kind === "binary"
+        ? [await binaryMedia(entry)]
+        : [
+            h("p", { class: "small" }, `${entry.path} · +${counts.added} −${counts.removed} lines${claudeLog.length > 1 ? ` · ${claudeLog.length} changes by Claude` : ""}`),
+            entry.claude.created ? null : h("p", { class: "small" }, "Against the file as it was before Claude's first change, your unsaved edits included."),
+            hunksView(before, entry.working),
+          ];
     const choice = await openDialog($("review-dialog"), {
       title: `Claude's change to ${entry.label}`,
       body: h(
@@ -2050,9 +2214,8 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
         changedSince
           ? h("p", { class: "notice notice--warning" }, "This file has also changed since Claude first changed it, by your typing or an Undo. The lines below include that, and Reject takes it back too: Undo brings it back.")
           : null,
-        h("p", { class: "small" }, `${entry.path} · +${counts.added} −${counts.removed} lines${claudeLog.length > 1 ? ` · ${claudeLog.length} changes by Claude` : ""}`),
-        entry.claude.created ? null : h("p", { class: "small" }, "Against the file as it was before Claude's first change, your unsaved edits included."),
-        hunksView(before, entry.working),
+        entry.kind === "binary" ? h("p", { class: "small" }, `${entry.path} · ${binarySummary(entry)} · a new file`) : null,
+        what,
       ),
       actions: [
         { label: "Close", value: null },
@@ -2133,7 +2296,7 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
           ? lists.gone
           : entry.kind === "page"
             ? lists.page
-            : entry.kind === "text"
+            : entry.kind === "text" || entry.kind === "binary"
               ? lists.other
               : entry.path === target.markdown.record
                 ? lists.record
@@ -2538,6 +2701,10 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
   // manifest): listed once Ask Claude has changed it.
   function textPanel(entry) {
     const section = h("section", { class: "panel-section" }, h("h2", {}, entry.path));
+    if (entry.kind === "binary") {
+      section.append(h("p", {}, `${binarySummary(entry)}, placed by Claude from an upload. It's saved byte for byte; the page shows it until then.`));
+      return section;
+    }
     section.append(h("p", {}, "Plain text, saved exactly as it is here. Check the preview of a page that uses it before saving."));
     if (entry.isNew) section.append(h("p", { class: "notice" }, "New file: it's created on GitHub when you save."));
     return section;
@@ -2665,6 +2832,8 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
     try {
       const { files } = await flow.load({ autoUpdate: nothingUnsaved() });
       syncEntries(files);
+      sweepBinaries();
+      await binaryUrlsReady();
       renderFileList();
       let remembered = null;
       try {

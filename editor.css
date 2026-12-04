@@ -516,6 +516,34 @@ h3 {
   pointer-events: none;
 }
 
+/* A file Claude placed (an image, a video or a PDF), shown in the stage. */
+.binary-view {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 1rem 1.25rem;
+  background: var(--paper);
+}
+
+.binary-view[hidden] {
+  display: none;
+}
+
+.binary-preview {
+  display: grid;
+  gap: 0.75rem;
+  justify-items: start;
+}
+
+.binary-media {
+  display: block;
+  max-width: 100%;
+  max-height: 70dvh;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-small);
+  background: var(--warm);
+}
+
 .markdown-editor {
   flex: 1;
   width: 100%;
@@ -762,6 +790,28 @@ h3 {
   border-radius: var(--radius-small);
   background: var(--gold-light);
   font-size: 0.8125rem;
+}
+
+/* A file attached to the next message: told apart from a quote by its colour. */
+.claude-attach-chip {
+  background: var(--sage-light);
+}
+
+/* The uploads a sent message carried, by the id Claude knows them by. */
+.claude-uploads {
+  margin: 0.3rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.claude-upload {
+  overflow-wrap: anywhere;
+  color: var(--muted);
+  font: 0.75rem/1.5 var(--mono);
+}
+
+.claude-closed {
+  margin: 0;
 }
 
 textarea.claude-input {

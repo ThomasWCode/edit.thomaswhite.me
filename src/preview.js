@@ -53,7 +53,8 @@ function closestKeyed(start) {
   return null;
 }
 
-export function createPreview({ iframe, overlay, wrap, assetsOrigin, editorOrigin, onCommit, onSelect, onInput, onShortcut }) {
+// `localFiles()` gives the blob: URL of each file not yet on the site, by path.
+export function createPreview({ iframe, overlay, wrap, assetsOrigin, editorOrigin, localFiles = () => new Map(), onCommit, onSelect, onInput, onShortcut }) {
   let model = null;
   let doc = null;
   let editing = null;
@@ -361,7 +362,7 @@ export function createPreview({ iframe, overlay, wrap, assetsOrigin, editorOrigi
         },
         { once: true },
       );
-      iframe.srcdoc = renderCopy(next, { assetsOrigin, editorOrigin });
+      iframe.srcdoc = renderCopy(next, { assetsOrigin, editorOrigin, localFiles: localFiles() });
     });
   }
 

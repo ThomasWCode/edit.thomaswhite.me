@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'none'; script-src 'self'; style-src 'self' https://new.thomaswhite.me https://thomaswhite.me; font-src https://new.thomaswhite.me https://thomaswhite.me; img-src 'self' data: https://new.thomaswhite.me https://thomaswhite.me https://i.ytimg.com; media-src https://new.thomaswhite.me https://thomaswhite.me; connect-src https://api.github.com https://site-editor-auth.thomaswhite.workers.dev; frame-src 'self'; base-uri https://new.thomaswhite.me https://thomaswhite.me; form-action 'none'; object-src 'none'"
+      content="default-src 'none'; script-src 'self'; style-src 'self' https://new.thomaswhite.me https://thomaswhite.me; font-src https://new.thomaswhite.me https://thomaswhite.me; img-src 'self' data: blob: https://new.thomaswhite.me https://thomaswhite.me https://i.ytimg.com; media-src blob: https://new.thomaswhite.me https://thomaswhite.me; connect-src https://api.github.com https://site-editor-auth.thomaswhite.workers.dev; frame-src 'self'; base-uri https://new.thomaswhite.me https://thomaswhite.me; form-action 'none'; object-src 'none'"
     />
     <meta name="robots" content="noindex, nofollow" />
     <meta name="referrer" content="no-referrer" />
@@ -98,6 +98,7 @@
               <div class="overlay" id="overlay"></div>
             </div>
             <textarea class="markdown-editor" id="markdown-editor" spellcheck="true" aria-label="File contents" hidden></textarea>
+            <div class="binary-view" id="binary-view" hidden></div>
           </div>
         </main>
 

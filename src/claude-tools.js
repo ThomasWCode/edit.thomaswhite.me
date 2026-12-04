@@ -10,12 +10,20 @@
 //                         GitHub (cached by SHA); null when there's no such file; a
 //                         TypeError if it isn't UTF-8 (TextDecoder with fatal: true)
 //   writeText(path, text) a change by Claude, recorded for Tom's review
-//   readImage(path)       { mediaType, data (base64), bytes } of a site image
+//   readImage(path)       { mediaType, data (base64), bytes, width, height, scaled }
+//                         of a site image, scaled down past the size Claude is shown
 //   runChecks()           findings for the files Claude changed: [{ path, level, message }]
+//   upload(id)            one of Tom's uploads ({ id, name, kind, mediaType, size,
+//                         width, height, location, fileIds }), or null
+//   placeUpload(id, path) a new binary working file holding the upload's bytes,
+//                         recorded for Tom's review
+//   imageRoom()           how many more images the conversation can hold
+//                         (absent: no limit)
 //
 // Every call gets a tool result, an error included, so Claude can recover and
 // the conversation stays valid.
 
+import { placeRefusal } from "./claude-uploads.js";
 import { isPrivatePath } from "./describe.js";
 import { MAX_SEARCH_LINE, SearchTimeout } from "./search-lines.js";
 import { fileKind, isPublishedHtml, readOnlyReason } from "./site-files.js";
@@ -64,11 +72,31 @@ export const TOOLS = [
   },
   {
     name: "view_image",
-    description: "Look at one of the site's images (PNG, JPEG, GIF or WebP, at most 5 MB).",
+    description: "Look at one of the site's images (PNG, JPEG, GIF or WebP, at most 5 MB), or again at an image Tom uploaded. Give path or upload.",
     input_schema: {
       type: "object",
-      properties: { path: { type: "string", description: "The image's path, such as Images/gallery/stage.webp." } },
-      required: ["path"],
+      properties: {
+        path: { type: "string", description: "The image's path, such as Images/gallery/stage.webp." },
+        upload: { type: "string", description: "An upload's id from Tom's message, such as u1." },
+      },
+      additionalProperties: false,
+    },
+    eager_input_streaming: true,
+  },
+  {
+    name: "place_upload",
+    description:
+      "Put one of Tom's uploads into the site as a new file, byte for byte (an image's original, not the copy you see): images and videos under Images/, a PDF at the top level. It waits for Tom's review like your other changes. It can't replace an existing file.",
+    input_schema: {
+      type: "object",
+      properties: {
+        upload: { type: "string", description: "The upload's id from Tom's message, such as u1." },
+        path: {
+          type: "string",
+          description: "The new file's path, such as Images/talk-2026.jpg: an image or video directly in Images/, named in lowercase words joined by hyphens; a PDF at the top level (letters, digits, '.', '_' and '-').",
+        },
+      },
+      required: ["upload", "path"],
       additionalProperties: false,
     },
     eager_input_streaming: true,
@@ -358,16 +386,46 @@ export function createToolRunner({ workspace, target, search }) {
   }
 
   async function viewImage(input) {
-    const path = normalisePath(input.path);
+    if ((input.path === undefined) === (input.upload === undefined)) throw new ToolError("Give either path or upload.");
+    if (workspace.imageRoom && workspace.imageRoom() < 1) {
+      throw new ToolError("This conversation holds as many images as a request may: describe what you need from it, or Tom can start a new conversation.");
+    }
+    if (input.upload !== undefined) {
+      const upload = workspace.upload(requireString(input, "upload"));
+      if (!upload) throw new ToolError(`There is no upload ${input.upload}.`);
+      if (upload.kind !== "image") throw new ToolError(`Upload ${upload.id} is a ${upload.kind}, not an image: you saw it in Tom's message.`);
+      return [
+        { type: "text", text: `Upload ${upload.id}: ${upload.name}` },
+        { type: "image", source: { type: "file", file_id: upload.fileIds[0] } },
+      ];
+    }
+    const path = normalisePath(requireString(input, "path"));
     const mediaType = IMAGE_TYPES[extensionOf(path)];
     if (!mediaType) throw new ToolError(`${path} isn't a PNG, JPEG, GIF or WebP image.`);
     if (!has(path)) throw new ToolError(`There is no file ${path}.`);
     const image = await workspace.readImage(path);
     if (image.bytes > MAX_IMAGE_BYTES) throw new ToolError(`${path} is over 5 MB; look at one of its smaller versions instead.`);
     return [
-      { type: "text", text: `${path} (${Math.round(image.bytes / 1024)} KB)` },
+      { type: "text", text: `${path} (${Math.round(image.bytes / 1024)} KB${image.scaled ? `, shown scaled down to ${image.width}×${image.height}` : ""})` },
       { type: "image", source: { type: "base64", media_type: image.mediaType ?? mediaType, data: image.data } },
     ];
+  }
+
+  async function placeUpload(input, effects) {
+    const upload = workspace.upload(requireString(input, "upload"));
+    if (!upload) throw new ToolError(`There is no upload ${input.upload}.`);
+    const path = normalisePath(requireString(input, "path"));
+    if (!path) throw new ToolError("path must name a file.");
+    if (has(path)) throw new ToolError(`${path} already exists: choose a new name. Replacing a file is Tom's to do.`);
+    const clash = caseClash(workspace.paths(), path);
+    if (clash) throw new ToolError(`${path} differs only in case from ${clash}, which exists. Use the existing name.`);
+    const refusal = placeRefusal(path, upload);
+    if (refusal) throw new ToolError(refusal);
+    await workspace.placeUpload(upload.id, path);
+    effects.changed.add(path);
+    const size = upload.width && upload.height ? `${upload.width}×${upload.height}, ` : "";
+    const location = upload.location ? " It holds GPS location data: Tom is warned in review." : "";
+    return `Placed upload ${upload.id} at ${path} (${size}${Math.round(upload.size / 1024)} KB).${location}`;
   }
 
   async function dispatch(block, effects) {
@@ -384,6 +442,7 @@ export function createToolRunner({ workspace, target, search }) {
     if (block.name === "search_site") return searchSite(input, effects);
     if (block.name === "run_checks") return runChecks();
     if (block.name === "view_image") return viewImage(input);
+    if (block.name === "place_upload") return placeUpload(input, effects);
     throw new ToolError(`There is no tool called ${block.name}.`);
   }
 
