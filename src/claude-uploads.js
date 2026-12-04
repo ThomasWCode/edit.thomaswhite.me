@@ -154,7 +154,9 @@ function tiffHasGps(bytes, start) {
 
 // Why place_upload can't put an upload of this kind at `path`, or null.
 // Images and videos go under Images/ (not Images/optimized/, which "Prepare
-// media" fills), a PDF under docs/; the extension must match the bytes.
+// media" fills), a PDF at the top level beside the CV (docs/ isn't built into
+// the site, so a PDF there would never be served); the extension must match
+// the bytes.
 export function placeRefusal(path, { kind, mediaType }) {
   const extension = extensionOf(path);
   const name = path.slice(path.lastIndexOf("/") + 1);
@@ -166,7 +168,7 @@ export function placeRefusal(path, { kind, mediaType }) {
     return null;
   }
   if (kind === "pdf") {
-    if (!path.startsWith("docs/")) return "A PDF goes under docs/.";
+    if (path.includes("/")) return "A PDF goes at the top level, beside Tom-White-CV.pdf (docs/ isn't part of the built site).";
     if (extension !== ".pdf") return "A PDF's name must end in .pdf.";
     return null;
   }

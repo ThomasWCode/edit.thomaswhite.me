@@ -56,7 +56,7 @@ test("GPS data is found in a JPEG's EXIF, and an EXIF without it is not flagged"
   assert.equal(hasLocation(png), true);
 });
 
-test("place_upload puts images and videos under Images/ and a PDF under docs/, named for what they are", () => {
+test("place_upload puts images and videos under Images/ and a PDF at the top level, named for what they are", () => {
   const image = { kind: "image", mediaType: "image/jpeg" };
   assert.equal(placeRefusal("Images/talk.jpg", image), null);
   assert.equal(placeRefusal("Images/events/talk.jpeg", image), null);
@@ -65,8 +65,9 @@ test("place_upload puts images and videos under Images/ and a PDF under docs/, n
   assert.match(placeRefusal("CSS/talk.jpg", image), /under Images\//);
   assert.match(placeRefusal("Images/my talk.jpg", image), /letters, digits/);
   assert.equal(placeRefusal("Images/clip.mp4", { kind: "video", mediaType: "video/mp4" }), null);
-  assert.equal(placeRefusal("docs/cv.pdf", { kind: "pdf", mediaType: "application/pdf" }), null);
-  assert.match(placeRefusal("Images/cv.pdf", { kind: "pdf", mediaType: "application/pdf" }), /under docs\//);
+  assert.equal(placeRefusal("talk-slides.pdf", { kind: "pdf", mediaType: "application/pdf" }), null);
+  assert.match(placeRefusal("docs/slides.pdf", { kind: "pdf", mediaType: "application/pdf" }), /top level/);
+  assert.match(placeRefusal("Images/slides.pdf", { kind: "pdf", mediaType: "application/pdf" }), /top level/);
   assert.match(placeRefusal("docs/notes.md", { kind: "text", mediaType: "text/plain" }), /create/);
 });
 

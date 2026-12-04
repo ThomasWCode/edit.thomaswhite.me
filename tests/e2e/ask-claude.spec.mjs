@@ -63,7 +63,7 @@ test("Ask Claude changes a page with its tools, shows the cost, and keeps the co
   expect(first.headers.get("x-api-key")).toBeNull();
   expect(first.body).toMatchObject({ model: "claude-opus-5-5", output_config: { effort: "medium" }, thinking: { type: "adaptive", display: "summarized" } });
   expect(first.body.system).toMatch(/^You are editing Tom White's personal website/);
-  expect(first.body.tools.map((tool) => tool.name)).toEqual(["str_replace_based_edit_tool", "search_site", "run_checks", "view_image"]);
+  expect(first.body.tools.map((tool) => tool.name)).toEqual(["str_replace_based_edit_tool", "search_site", "run_checks", "view_image", "place_upload"]);
   expect(first.body.messages).toEqual([
     { role: "user", content: [{ type: "text", text: "(Tom has index.html open in the editor.)\nMake the last line of the intro shorter." }] },
   ]);

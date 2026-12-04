@@ -10,12 +10,19 @@ const target = targets.preview;
 const search = async (files, query) => searchLines(files, query);
 
 // A workspace over an in-memory map, as app.js's will be over the working copies.
-function workspace(files, { images = {}, findings = [] } = {}) {
+function workspace(files, { images = {}, findings = [], uploads = {} } = {}) {
   const map = new Map(Object.entries(files));
   const writes = [];
+  const placed = [];
   return {
     map,
     writes,
+    placed,
+    upload: (id) => uploads[id] ?? null,
+    placeUpload: async (id, path) => {
+      placed.push({ id, path });
+      map.set(path, uploads[id]);
+    },
     paths: () => [...map.keys(), ...Object.keys(images)],
     readText: async (path) => {
       const value = map.get(path);
@@ -232,6 +239,51 @@ test("view_image returns the image as an image block; text tools point to it", a
   assert.match(asText.result.content, /use view_image/);
 });
 
+const UPLOADS = {
+  u1: { id: "u1", name: "talk.jpg", kind: "image", mediaType: "image/jpeg", size: 3_250_000, width: 4032, height: 3024, location: true, fileIds: ["file_1"] },
+  u2: { id: "u2", name: "clip.mp4", kind: "video", mediaType: "video/mp4", size: 2048, width: 1920, height: 1080, fileIds: [] },
+};
+
+test("view_image shows an upload again by its file, and needs a path or an upload, not both", async () => {
+  const run = createToolRunner({ workspace: workspace(SITE, { uploads: UPLOADS }), target, search });
+  assert.deepEqual((await run(call("view_image", { upload: "u1" }))).result.content, [
+    { type: "text", text: "Upload u1: talk.jpg" },
+    { type: "image", source: { type: "file", file_id: "file_1" } },
+  ]);
+  for (const [input, message] of [
+    [{ upload: "u2" }, /is a video, not an image/],
+    [{ upload: "u9" }, /There is no upload u9/],
+    [{}, /either path or upload/],
+    [{ path: "Images/a.webp", upload: "u1" }, /either path or upload/],
+  ]) {
+    const { result } = await run(call("view_image", input));
+    assert.equal(result.is_error, true);
+    assert.match(result.content, message);
+  }
+});
+
+test("place_upload makes a new file from an upload, where the site keeps that kind, never over an existing one", async () => {
+  const space = workspace({ ...SITE, "Images/old.jpg": "" }, { uploads: UPLOADS });
+  const run = createToolRunner({ workspace: space, target, search });
+  const placed = await run(call("place_upload", { upload: "u1", path: "/Images/talk-2026.jpg" }));
+  assert.equal(placed.result.content, "Placed upload u1 at Images/talk-2026.jpg (4032×3024, 3174 KB). It holds GPS location data: Tom is warned in review.");
+  assert.deepEqual(placed.effects.changed, ["Images/talk-2026.jpg"]);
+  assert.deepEqual(space.placed, [{ id: "u1", path: "Images/talk-2026.jpg" }]);
+  for (const [input, message] of [
+    [{ upload: "u1", path: "Images/old.jpg" }, /already exists/],
+    [{ upload: "u1", path: "images/new.jpg" }, /differs only in case from Images/],
+    [{ upload: "u1", path: "Images/talk.png" }, /must end in \.jpg or \.jpeg/],
+    [{ upload: "u1", path: "CSS/talk.jpg" }, /under Images\//],
+    [{ upload: "u9", path: "Images/x.jpg" }, /There is no upload u9/],
+    [{ upload: "u1" }, /path must be a non-empty string/],
+  ]) {
+    const { result } = await run(call("place_upload", input));
+    assert.equal(result.is_error, true, JSON.stringify(input));
+    assert.match(result.content, message);
+  }
+  assert.equal(space.placed.length, 1, "nothing else was placed");
+});
+
 test("every call gets a result: bad input, unknown commands and tools, non-UTF-8 files and editor failures", async () => {
   const files = { ...SITE, "odd.html": new Uint8Array([0xff, 0xfe, 0x00]) };
   const space = workspace(files);
@@ -260,7 +312,7 @@ test("every call gets a result: bad input, unknown commands and tools, non-UTF-8
 });
 
 test("the custom tools stream their input and say what they do", () => {
-  assert.deepEqual(TOOLS.map((tool) => tool.name), ["str_replace_based_edit_tool", "search_site", "run_checks", "view_image"]);
+  assert.deepEqual(TOOLS.map((tool) => tool.name), ["str_replace_based_edit_tool", "search_site", "run_checks", "view_image", "place_upload"]);
   for (const tool of TOOLS.slice(1)) {
     assert.equal(tool.eager_input_streaming, true, tool.name);
     assert.ok(tool.description.length > 20, tool.name);
