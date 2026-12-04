@@ -844,10 +844,10 @@ test("a conversation with only an attached text file stays open past a week; one
   await expect(sendButton).toBeDisabled();
 });
 
-// A file's blob held back until `release()`, so a test can act while it loads.
-test("Ask Claude widens from its left edge, by dragging or the keys, keeps its width over a reload, and leaves the selection panel's alone", async ({ page }) => {
+test("Ask Claude widens from its left edge, by dragging or the keys, keeps its width over a request and a reload, and leaves the selection panel's alone", async ({ page }) => {
   const fake = await createFake();
-  await openEditor(page, fake, { beforeLoad: (page) => routeClaude(page, createFakeAnthropic()) });
+  const anthropic = createFakeAnthropic({ turns: [{ content: [{ type: "text", text: "Done." }], stop_reason: "end_turn" }] });
+  await openEditor(page, fake, { beforeLoad: (page) => routeClaude(page, anthropic) });
   const claude = page.locator("#claude-panel");
   const handle = page.locator(".claude-resize");
   const width = async (locator) => Math.round((await locator.boundingBox()).width);
@@ -867,6 +867,11 @@ test("Ask Claude widens from its left edge, by dragging or the keys, keeps its w
   expect(await width(page.locator("#page-frame"))).toBeLessThan(frameBefore - 150);
   await expect(handle).toHaveAttribute("aria-valuenow", "536");
 
+  // Kept while a request runs and after it.
+  await send(page, "Hello.");
+  await expect(page.locator(".claude-item--assistant .claude-text").last()).toHaveText("Done.");
+  expect(await width(claude)).toBe(536);
+
   // Kept over a reload; the selection panel keeps its own width.
   await page.reload();
   await expect(frame(page).locator("h1")).toHaveText("Hi, I’m Tom.");
@@ -885,6 +890,22 @@ test("Ask Claude widens from its left edge, by dragging or the keys, keeps its w
   await expect.poll(() => width(claude)).toBe(usual);
   await page.keyboard.press("ArrowLeft");
   await expect.poll(() => width(claude)).toBe(usual + 32);
+
+  // At its widest with the file list folded, the list unfolded still leaves the
+  // page its 320 pixels; folded again, or after a reload, the width chosen is back.
+  await page.locator("#files-toggle").click();
+  await handle.focus();
+  await page.keyboard.press("End");
+  await expect.poll(() => width(claude)).toBe(1366 - 320);
+  await page.reload();
+  await expect(frame(page).locator("h1")).toHaveText("Hi, I’m Tom.");
+  await expect.poll(() => width(claude)).toBe(1366 - 320);
+  await page.locator("#files-toggle").click();
+  await expect.poll(() => width(claude)).toBe(1366 - sidebar - 320);
+  expect(await width(page.locator("#page-frame"))).toBeGreaterThanOrEqual(320 - 2);
+  await page.locator("#files-toggle").click();
+  await expect.poll(() => width(claude)).toBe(1366 - 320);
+  await page.locator("#files-toggle").click();
   await handle.dblclick();
   await expect.poll(() => width(claude)).toBe(usual);
   expect(await page.evaluate(() => globalThis.localStorage.getItem("siteEditor.claude.width"))).toBeNull();
@@ -920,6 +941,7 @@ test("Ask Claude and a quote for it unfold the side panel, and its fold outlives
   await expect(page.locator(".claude-quote-chip")).toContainText("Pick whatever sounds a bit interesting.");
 });
 
+// A file's blob held back until `release()`, so a test can act while it loads.
 async function holdBlob(page, path) {
   const sha = await gitBlobSha(readFixture(path));
   let release;
