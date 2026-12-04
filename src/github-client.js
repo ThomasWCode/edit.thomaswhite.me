@@ -166,14 +166,22 @@ export function createGitHubClient({ target, fetch, getAccessToken, now = () => 
       }
     },
 
+    // A binary file's bytes (base64) as a blob, for commitFiles by SHA.
+    async createBlob(base64) {
+      const blob = await json("POST", `${repo}/git/blobs`, { body: { content: base64, encoding: "base64" } });
+      return blob.sha;
+    },
+
     // One commit with every file, fast-forwarding `branch` from parentSha. A
     // non-fast-forward (someone moved the branch) throws code "not_fast_forward".
+    // Each file is { path, content } (text) or { path, sha } (a blob already
+    // on GitHub: an upload made by createBlob, or a file a workflow made).
     async commitFiles({ branch, parentSha, files, message }) {
       const parent = await client.getCommit(parentSha);
       const tree = await json("POST", `${repo}/git/trees`, {
         body: {
           base_tree: parent.tree.sha,
-          tree: files.map(({ path, content }) => ({ path, mode: "100644", type: "blob", content })),
+          tree: files.map(({ path, content, sha }) => (sha ? { path, mode: "100644", type: "blob", sha } : { path, mode: "100644", type: "blob", content })),
         },
       });
       const commit = await json("POST", `${repo}/git/commits`, {
@@ -257,14 +265,24 @@ export function createGitHubClient({ target, fetch, getAccessToken, now = () => 
   return client;
 }
 
-// Git's blob id for a UTF-8 text: SHA-1 of "blob <byte length>\0<bytes>". Lets
-// the editor know a file's new blob SHA after a save without another request.
+// Git's blob id for a UTF-8 text, or for a binary file's bytes (a Uint8Array):
+// SHA-1 of "blob <byte length>\0<bytes>". Lets the editor know a file's new
+// blob SHA after a save without another request.
 export async function gitBlobSha(text) {
-  const body = new TextEncoder().encode(text);
+  const body = typeof text === "string" ? new TextEncoder().encode(text) : text;
   const header = new TextEncoder().encode(`blob ${body.length}\0`);
   const bytes = new Uint8Array(header.length + body.length);
   bytes.set(header);
   bytes.set(body, header.length);
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-1", bytes));
   return Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+// Bytes as base64, in slices so a large file doesn't overflow the call stack.
+export function bytesToBase64(bytes) {
+  let binary = "";
+  for (let start = 0; start < bytes.length; start += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(start, start + 0x8000));
+  }
+  return btoa(binary);
 }

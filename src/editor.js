@@ -11,6 +11,7 @@ import { createClaudeClient } from "./claude-client.js";
 import { createConversationStore } from "./claude-store.js";
 import { activeTarget, auth as authOrigins } from "./config.js";
 import { $ } from "./dom.js";
+import { createFileStore } from "./file-store.js";
 import { createGitHubClient } from "./github-client.js";
 import { createSuggester } from "./suggest.js";
 
@@ -26,6 +27,48 @@ const SIGN_IN_ERRORS = {
   missing_code: "GitHub did not send a sign-in code. Try again.",
   incomplete_sign_in: "Sign-in came back incomplete. Try again.",
 };
+
+// This tab's id, for the files kept per tab as its unsaved edits are
+// (file-store.js). A duplicated tab copies sessionStorage, and with it the id.
+function tabId() {
+  try {
+    let id = sessionStorage.getItem("siteEditor.tab");
+    if (!id) {
+      id = crypto.randomUUID();
+      sessionStorage.setItem("siteEditor.tab", id);
+    }
+    return id;
+  } catch {
+    return crypto.randomUUID();
+  }
+}
+
+// This tab's id once it is its own: { id, copyOf }. Each tab holds a Web Lock
+// named for its id while it is open, so a duplicated tab finds its copied id
+// taken and takes a new one; copyOf is then the id whose placed files its
+// copied working copies name. A reload's lock goes with the page it replaces.
+async function claimTab() {
+  const id = tabId();
+  const locks = globalThis.navigator?.locks;
+  if (!locks) return { id };
+  // Resolves whether the lock was free; a lock taken is held until the page goes.
+  const hold = (name) =>
+    new Promise((resolve) => {
+      locks.request(name, { ifAvailable: true }, (lock) => {
+        resolve(Boolean(lock));
+        return lock ? new Promise(() => {}) : undefined;
+      });
+    }).catch(() => true);
+  if (await hold(`siteEditor.tab:${id}`)) return { id };
+  const own = crypto.randomUUID();
+  try {
+    sessionStorage.setItem("siteEditor.tab", own);
+  } catch {
+    // This page keeps the new id anyway.
+  }
+  await hold(`siteEditor.tab:${own}`);
+  return { id: own, copyOf: id };
+}
 
 // frame-ancestors cannot be set from a meta tag, so refuse to run inside a frame.
 function framed() {
@@ -94,6 +137,7 @@ async function start() {
       return claudeClient;
     },
     store: createConversationStore({ target }),
+    files: createFileStore({ target, tab: claimTab() }),
   };
   const client = createGitHubClient({ target, fetch: fetchImpl, getAccessToken: (options) => auth.getAccessToken(options) });
 
@@ -110,8 +154,10 @@ async function start() {
     signingOut = false;
     if (app) app.stop();
     // The conversation with Claude can hold private text (the Record's, read
-    // by its tools), and IndexedDB outlives the tab: Sign out clears it.
+    // by its tools), and IndexedDB outlives the tab: Sign out clears it, and
+    // its uploads. Files Claude placed stay, as the unsaved edits naming them do.
     await claude.store.clear();
+    await claude.files.clearUploads();
     if (confirmed) showSignIn(auth, everywhere ? "Signed out on every device." : "Signed out.", "info");
     else showSignIn(auth, "Signed out here, but GitHub could not be told. If this device is lost, revoke the app under Authorized GitHub Apps.", "warning");
   };

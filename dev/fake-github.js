@@ -32,6 +32,18 @@ async function blobSha(text) {
   return sha1(`blob ${encoder.encode(text).length}\0${text}`);
 }
 
+// A binary blob (from POST /git/blobs) is kept as bytes, hashed as git does.
+async function bytesSha(bytes) {
+  const header = encoder.encode(`blob ${bytes.length}\0`);
+  const all = new Uint8Array(header.length + bytes.length);
+  all.set(header);
+  all.set(bytes, header.length);
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-1", all));
+  return Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+const blobBytes = (blob) => (typeof blob === "string" ? encoder.encode(blob) : blob);
+
 function json(status, body, headers = {}) {
   return new Response(body === undefined ? null : JSON.stringify(body), {
     status,
@@ -102,6 +114,9 @@ export async function createFakeGitHub({
     for (const [path, text] of changes) {
       if (text === null) {
         map.delete(path);
+      } else if (typeof text === "object") {
+        // An existing blob, by its SHA.
+        map.set(path, text.sha);
       } else {
         const sha = await blobSha(text);
         blobs.set(sha, text);
@@ -299,12 +314,20 @@ export async function createFakeGitHub({
       return json(200, { sha: match[1], tree: entries, truncated: false });
     }],
     ["GET", /^\/git\/blobs\/([0-9a-f]+)$/, (match, request) => {
-      const text = blobs.get(match[1]);
-      if (text === undefined) return error(404, "Not Found");
-      if ((request.headers.get("Accept") || "").includes("raw")) return new Response(encoder.encode(text), { status: 200 });
+      const blob = blobs.get(match[1]);
+      if (blob === undefined) return error(404, "Not Found");
+      const bytes = blobBytes(blob);
+      if ((request.headers.get("Accept") || "").includes("raw")) return new Response(bytes, { status: 200 });
       let binary = "";
-      for (const byte of encoder.encode(text)) binary += String.fromCharCode(byte);
-      return json(200, { sha: match[1], content: btoa(binary), encoding: "base64" });
+      for (const byte of bytes) binary += String.fromCharCode(byte);
+      return json(200, { sha: match[1], size: bytes.length, content: btoa(binary), encoding: "base64" });
+    }],
+    ["POST", /^\/git\/blobs$/, async (match, request, body) => {
+      if (body.encoding !== "base64" || typeof body.content !== "string") return error(422, "Only base64 blobs are expected");
+      const bytes = Uint8Array.from(atob(body.content), (character) => character.charCodeAt(0));
+      const sha = await bytesSha(bytes);
+      blobs.set(sha, bytes);
+      return json(201, { sha, url: `/git/blobs/${sha}` });
     }],
     ["POST", /^\/git\/refs$/, async (match, request, body) => {
       const name = body.ref.replace(/^refs\/heads\//, "");
@@ -320,6 +343,10 @@ export async function createFakeGitHub({
       for (const entry of body.tree) {
         if (entry.content !== undefined) changes.push([entry.path, entry.content]);
         else if (entry.sha === null) changes.push([entry.path, null]);
+        else if (typeof entry.sha === "string") {
+          if (!blobs.has(entry.sha)) return error(422, `Blob ${entry.sha} does not exist`);
+          changes.push([entry.path, { sha: entry.sha }]);
+        }
       }
       const sha = await storeFiles(base, changes);
       return json(201, { sha, truncated: false });

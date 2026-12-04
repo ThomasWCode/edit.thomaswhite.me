@@ -30,7 +30,7 @@
 // methods; `sleep` and `now` are injected so tests run instantly.
 
 import { describeFile, hasAutoTitle, noteBelowOf, noteOf, otherFile, prDescription, summarise } from "./describe.js";
-import { gitBlobSha, GitHubError } from "./github-client.js";
+import { bytesToBase64, gitBlobSha, GitHubError } from "./github-client.js";
 import { movesBaselines, sortPages } from "./site-files.js";
 
 // The title when the changes can't be described (and of pull requests opened
@@ -332,8 +332,9 @@ export function createPublishFlow({ client, target, sleep = (ms) => new Promise(
     });
   }
 
-  // Commits `changes` ([{ path, text, loadedSha }]; loadedSha is null for a new
-  // file) as one commit on `edits`. Returns { sha, files } where files maps
+  // Commits `changes` ([{ path, text, loadedSha }], or { path, bytes,
+  // loadedSha } for a binary file, sent as a blob first; loadedSha is null for
+  // a new file) as one commit on `edits`. Returns { sha, files } where files maps
   // each saved path to its new blob SHA.
   //
   // A file whose blob on the current head already equals the text being saved
@@ -348,7 +349,9 @@ export function createPublishFlow({ client, target, sleep = (ms) => new Promise(
     return exclusive(async () => {
       set({ phase: "saving", notice: "" });
       const newShas = new Map();
-      for (const change of changes) newShas.set(change.path, await gitBlobSha(change.text));
+      for (const change of changes) newShas.set(change.path, await gitBlobSha(change.bytes ?? change.text));
+      // A binary file's blob, made once and kept across the retries below.
+      const blobs = new Map();
       let sha;
       let parent;
       let committed = false;
@@ -395,10 +398,18 @@ export function createPublishFlow({ client, target, sleep = (ms) => new Promise(
           break;
         }
         try {
+          for (const { path, bytes } of pending) {
+            if (!bytes || blobs.has(path)) continue;
+            const blob = await client.createBlob(bytesToBase64(bytes));
+            // GitHub's id for the bytes must be the one worked out here, or
+            // the files map would record a blob the branch doesn't hold.
+            if (blob !== newShas.get(path)) throw new Error(`GitHub stored ${path} as a different blob than was sent.`);
+            blobs.set(path, blob);
+          }
           ({ sha } = await client.commitFiles({
             branch: target.branch,
             parentSha: parent,
-            files: pending.map(({ path, text }) => ({ path, content: text })),
+            files: pending.map(({ path, text, bytes }) => (bytes ? { path, sha: blobs.get(path) } : { path, content: text })),
             message,
           }));
           committed = true;

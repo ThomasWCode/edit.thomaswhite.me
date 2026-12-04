@@ -108,6 +108,32 @@ test("creating a branch that already exists returns its current head", async () 
   assert.equal(calls[1].url, `${REPO}/git/ref/heads/edits`);
 });
 
+test("a binary file goes up as a base64 blob, and the tree takes it by SHA beside text", async () => {
+  const { client, calls } = setup([
+    json(201, { sha: "photo-blob" }),
+    json(200, { sha: "parent", tree: { sha: "parent-tree" } }),
+    json(201, { sha: "new-tree" }),
+    json(201, { sha: "new-commit" }),
+    json(200, { object: { sha: "new-commit" } }),
+  ]);
+  const sha = await client.createBlob("iVBORw0KGgo=");
+  assert.equal(sha, "photo-blob");
+  assert.deepEqual(calls[0].body, { content: "iVBORw0KGgo=", encoding: "base64" });
+  await client.commitFiles({
+    branch: "edits",
+    parentSha: "parent",
+    message: "Add a photo",
+    files: [
+      { path: "Images/photo.png", sha },
+      { path: "index.html", content: "<p>One</p>\n" },
+    ],
+  });
+  assert.deepEqual(calls[2].body.tree, [
+    { path: "Images/photo.png", mode: "100644", type: "blob", sha: "photo-blob" },
+    { path: "index.html", mode: "100644", type: "blob", content: "<p>One</p>\n" },
+  ]);
+});
+
 test("commitFiles makes one tree and one commit and fast-forwards the branch", async () => {
   const { client, calls } = setup([
     json(200, { sha: "parent", tree: { sha: "parent-tree" } }),
