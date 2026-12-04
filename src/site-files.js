@@ -8,6 +8,12 @@ const SKIPPED_DIRECTORIES = new Set([
   "playwright-report", "scripts", "test-results", "tests",
 ]);
 
+// Whether a change to `path` can move a captured page's pixels, so the visual
+// baselines need refreshing: the captured pages and the shared files they load.
+export function movesBaselines(target, path) {
+  return target.visualBaselinePages.includes(path) || target.visualBaselineFolders.some((folder) => path.startsWith(folder));
+}
+
 export function isPublishedHtml(path) {
   if (!path.endsWith(".html")) return false;
   const folders = path.split("/").slice(0, -1);
@@ -20,6 +26,16 @@ export function readOnlyReason(target, path) {
     return "The CV is printed to Tom-White-CV.pdf, so change it in a Claude session that rebuilds the PDF too.";
   }
   return "This page only redirects to another address.";
+}
+
+// How the editor opens a file: "page" (the preview), "markdown" (the Record
+// and the blog sources) or "text" (anything else Ask Claude changed, such as
+// CSS, JavaScript or the page manifest: a plain text box).
+export function fileKind(target, path) {
+  if (isPublishedHtml(path)) return "page";
+  const { record, blogSources } = target.markdown;
+  if (path === record || (path.startsWith(blogSources) && path.endsWith(".md") && path !== `${blogSources}README.md`)) return "markdown";
+  return "text";
 }
 
 // Markdown files the editor opens as plain text: the record and the blog sources.

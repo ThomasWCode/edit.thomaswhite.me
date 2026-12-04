@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { changedLines, checkPage, checkSite, curlQuotes, isExternalRedirect, siteContext } from "../../src/checks.js";
+import { asClaudeChange, changedLines, checkPage, checkSite, curlQuotes, isExternalRedirect, siteContext } from "../../src/checks.js";
 import { lineHunks, trimEqualRuns, wordDiff } from "../../src/diff-view.js";
 import { setAttribute, setNowUpdated } from "../../src/edits.js";
 import { draftPhrase } from "../../src/drafting.js";
@@ -146,6 +146,18 @@ test("blocking: changes outside main or inside a locked block", () => {
   assert.deepEqual(codes(check(footer), "block"), ["outside-main"]);
   const heading = buildPageModel(home.source.replace("<h1>Hi, I’m Tom.</h1>", "<h1>Hello, I’m Tom.</h1>"), { path: "index.html" });
   assert.deepEqual(codes(check(heading), "block"), ["locked-changed"]);
+});
+
+test("Claude's changes outside main or to a locked block are warnings; its other findings stay as they were", () => {
+  const home = originals.get("index.html");
+  const both = buildPageModel(
+    home.source.replace("Thanks for stopping by.", "Thanks for visiting.").replace("<h1>Hi, I’m Tom.</h1>", "<h1>Hello, I’m Tom.</h1>").replace("interesting.", "{{ x }} interesting."),
+    { path: "index.html" },
+  );
+  const findings = asClaudeChange(check(both));
+  assert.deepEqual(codes(findings, "block"), ["liquid"]);
+  assert.deepEqual(codes(findings, "warn"), ["outside-main", "locked-changed"]);
+  assert.match(findings.find((finding) => finding.code === "outside-main").message, /Claude made this change/);
 });
 
 test("warnings: exclamation marks, straight quotes, the Now helper, the shared call to action", () => {

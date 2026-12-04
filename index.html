@@ -35,6 +35,7 @@
           >
             Drafts: off
           </button>
+          <button type="button" class="button" id="claude-button" aria-pressed="false" aria-controls="claude-panel" hidden>Ask Claude</button>
           <button type="button" class="button" id="undo-button" disabled>Undo</button>
           <button type="button" class="button button--primary" id="save-button" disabled>Save</button>
           <button type="button" class="button" id="publish-button" disabled>Publish</button>
@@ -71,6 +72,8 @@
           <h2 class="sidebar-heading">Blog sources</h2>
           <ul class="file-list" id="blog-source-list"></ul>
           <button type="button" class="button button--quiet button--small" id="new-post-button">New post source</button>
+          <h2 class="sidebar-heading" id="other-heading" hidden>Other files</h2>
+          <ul class="file-list" id="other-list" hidden></ul>
           <h2 class="sidebar-heading" id="gone-heading" hidden>No longer on GitHub</h2>
           <ul class="file-list" id="gone-list" hidden></ul>
         </nav>
@@ -100,11 +103,13 @@
 
         <button type="button" class="panel-toggle" id="panel-toggle" aria-controls="panel" aria-expanded="true">▾ Hide panel</button>
         <aside class="panel" id="panel" aria-label="Selection"></aside>
+        <aside class="panel claude-panel" id="claude-panel" aria-label="Ask Claude" hidden></aside>
       </div>
     </div>
 
     <dialog class="dialog dialog--wide" id="save-dialog" aria-labelledby="save-dialog-title"></dialog>
     <dialog class="dialog" id="publish-dialog" aria-labelledby="publish-dialog-title"></dialog>
+    <dialog class="dialog dialog--wide" id="review-dialog" aria-labelledby="review-dialog-title"></dialog>
     <dialog class="dialog dialog--narrow" id="confirm-dialog" aria-labelledby="confirm-dialog-title"></dialog>
   </body>
 </html>

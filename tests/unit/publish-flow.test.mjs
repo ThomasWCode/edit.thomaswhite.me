@@ -260,6 +260,18 @@ test("an open pull request gets CI on each save, and a bot push gets a ci.yml di
   assert.equal(countRequests(fake, "POST", /ci\.yml\/dispatches$/), 1, "the bot's commit on an open PR needs CI dispatched");
 });
 
+test("a change to a shared stylesheet refreshes the baselines too, and a failed browser job offers new screenshots", async () => {
+  const { fake, flow } = await setup();
+  await flow.load();
+  fake.settings.conclusions["Browser and visual tests"] = "failure";
+  // Only a stylesheet changes: no captured page, but their pixels can move.
+  await flow.save([{ path: "CSS/extra.css", text: "main { margin: 0; }\n", loadedSha: null }], "one");
+  await flow.publish();
+  assert.equal(countRequests(fake, "POST", /update-visual-baselines\.yml\/dispatches$/), 1);
+  assert.equal(await untilSettled(flow), "attention");
+  assert.ok(flow.state.canRefreshScreenshots);
+});
+
 test("a failed browser job on a captured page offers new screenshots; a conflict asks for Claude", async () => {
   const { fake, flow } = await setup();
   const loaded = await flow.load();

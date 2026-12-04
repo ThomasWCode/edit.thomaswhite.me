@@ -18,6 +18,7 @@ const browserGlobals = {
   crypto: "readonly",
   CustomEvent: "readonly",
   document: "readonly",
+  DOMException: "readonly",
   Element: "readonly",
   Event: "readonly",
   fetch: "readonly",
@@ -39,6 +40,7 @@ const browserGlobals = {
   Request: "readonly",
   ResizeObserver: "readonly",
   Response: "readonly",
+  self: "readonly",
   sessionStorage: "readonly",
   setInterval: "readonly",
   setTimeout: "readonly",
@@ -48,9 +50,11 @@ const browserGlobals = {
   URL: "readonly",
   URLSearchParams: "readonly",
   window: "readonly",
+  Worker: "readonly",
 };
 
 const nodeGlobals = {
+  AbortController: "readonly",
   AbortSignal: "readonly",
   atob: "readonly",
   btoa: "readonly",

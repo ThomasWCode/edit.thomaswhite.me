@@ -460,6 +460,18 @@ export function checkSite(models, { slugs = null } = {}) {
   return findings;
 }
 
+// The protected-parts findings, as warnings, for a page whose changes Claude
+// made and Tom accepted (or Claude's own run_checks): Claude may change the
+// header, the footer, <head> and locked parts, flagged in review. Typing in
+// the preview can't reach them, so for Tom's own edits they stay blocking.
+export const PROTECTED_CODES = new Set(["outside-main", "locked-changed"]);
+
+export function asClaudeChange(findings) {
+  return findings.map((finding) =>
+    PROTECTED_CODES.has(finding.code) ? { ...finding, level: "warn", message: `${finding.message} Claude made this change; check it is meant.` } : finding,
+  );
+}
+
 // Curls straight quotes the way the site writes them: ’ for apostrophes and
 // closing singles, ‘ after a space or an opening bracket, “ ” for doubles.
 export function curlQuotes(text) {

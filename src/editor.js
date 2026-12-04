@@ -7,6 +7,8 @@
 
 import { createApp } from "./app.js";
 import { createAuth } from "./auth.js";
+import { createClaudeClient } from "./claude-client.js";
+import { createConversationStore } from "./claude-store.js";
 import { activeTarget, auth as authOrigins } from "./config.js";
 import { $ } from "./dom.js";
 import { createGitHubClient } from "./github-client.js";
@@ -58,12 +60,14 @@ async function start() {
   let fetchImpl = (input, init) => window.fetch(input, init);
   let mock = null;
   let suggest = null;
+  let makeClaudeClient;
   if (isLoopback() && params.has("mock")) {
     const { createMockSession } = await import("../dev/mock-session.js");
     mock = await createMockSession({ target });
     auth = mock.auth;
     fetchImpl = mock.fetch;
     suggest = mock.suggest;
+    makeClaudeClient = mock.claudeClient;
   } else {
     const workerUrl = isLoopback() && params.get("worker") === "local" ? authOrigins.local : authOrigins.production;
     suggest = createSuggester({ workerUrl, fetch: (input, init) => window.fetch(input, init), getAccessToken: () => auth.getAccessToken() });
@@ -76,7 +80,21 @@ async function start() {
       history,
       addEventListener: (type, listener) => window.addEventListener(type, listener),
     });
+    makeClaudeClient = () =>
+      createClaudeClient({ workerUrl, fetch: (input, init) => window.fetch(input, init), getAccessToken: (options) => auth.getAccessToken(options) });
   }
+  // Ask Claude's SDK client is loaded on first use: most sessions never ask.
+  let claudeClient = null;
+  const claude = {
+    getClient: () => {
+      claudeClient ??= makeClaudeClient().catch((error) => {
+        claudeClient = null;
+        throw error;
+      });
+      return claudeClient;
+    },
+    store: createConversationStore({ target }),
+  };
   const client = createGitHubClient({ target, fetch: fetchImpl, getAccessToken: (options) => auth.getAccessToken(options) });
 
   let app = null;
@@ -91,6 +109,9 @@ async function start() {
     const confirmed = await auth.signOut({ everywhere });
     signingOut = false;
     if (app) app.stop();
+    // The conversation with Claude can hold private text (the Record's, read
+    // by its tools), and IndexedDB outlives the tab: Sign out clears it.
+    await claude.store.clear();
     if (confirmed) showSignIn(auth, everywhere ? "Signed out on every device." : "Signed out.", "info");
     else showSignIn(auth, "Signed out here, but GitHub could not be told. If this device is lost, revoke the app under Authorized GitHub Apps.", "warning");
   };
@@ -113,11 +134,11 @@ async function start() {
     return;
   }
   showView("editor");
-  app = createApp({ target, client, user, onSignedOut: signedOut, suggest });
+  app = createApp({ target, client, user, onSignedOut: signedOut, suggest, claude });
   if (mock) {
     mock.mountPanel(app);
     // For poking at the fake from the browser console while developing.
-    window.siteEditorMock = { app, fake: mock.fake };
+    window.siteEditorMock = { app, fake: mock.fake, anthropic: mock.anthropic };
   }
   await app.start();
 }

@@ -1,0 +1,413 @@
+// Ask Claude's tools, run in the browser against the editor's working copies.
+// Pure: every read and write goes through a workspace (app.js gives the real
+// one; the tests a fake), so the scope rules and every tool's results are
+// unit-tested. Paths, text and patterns in a tool call are model output:
+// checked, never trusted.
+//
+// The workspace:
+//   paths()               every file: the repository's tree and new working files
+//   readText(path)        the working copy if the file is open, else its text from
+//                         GitHub (cached by SHA); null when there's no such file; a
+//                         TypeError if it isn't UTF-8 (TextDecoder with fatal: true)
+//   writeText(path, text) a change by Claude, recorded for Tom's review
+//   readImage(path)       { mediaType, data (base64), bytes } of a site image
+//   runChecks()           findings for the files Claude changed: [{ path, level, message }]
+//
+// Every call gets a tool result, an error included, so Claude can recover and
+// the conversation stays valid.
+
+import { isPrivatePath } from "./describe.js";
+import { MAX_SEARCH_LINE, SearchTimeout } from "./search-lines.js";
+import { fileKind, isPublishedHtml, readOnlyReason } from "./site-files.js";
+
+export const PAGE_MANIFEST = "tests/support/page-manifest.mjs";
+const TEXT_FOLDERS = [
+  { folder: "CSS/", extension: ".css" },
+  { folder: "JS/", extension: ".js" },
+];
+const IMAGE_TYPES = { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp" };
+const BINARY = /\.(png|jpe?g|gif|webp|avif|ico|heic|pdf|mp4|webm|mov|mp3|wav|woff2?|ttf|otf|eot|zip)$/i;
+const MAX_VIEW_CHARS = 100_000;
+const MAX_LISTING = 300;
+const MAX_PATTERN = 200;
+const MAX_SEARCH_FILES = 400;
+const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+
+const SCOPE =
+  "Ask Claude can change the site's pages, CSS/*.css, JS/*.js, the Record, the blog sources and tests/support/page-manifest.mjs, and create new pages. Everything else is Tom's to change in a Claude Code session.";
+
+export const TOOLS = [
+  { type: "text_editor_20250728", name: "str_replace_based_edit_tool" },
+  {
+    name: "search_site",
+    description:
+      "Search every text file of the site (its pages, CSS, JavaScript, docs and the rest), Tom's unsaved edits included. Returns up to 100 matching lines as path:line: text.",
+    input_schema: {
+      type: "object",
+      properties: {
+        pattern: { type: "string", description: "Text to find, or a JavaScript regular expression when regex is true. At most 200 characters." },
+        regex: { type: "boolean", description: "Treat pattern as a regular expression. Default false." },
+        ignore_case: { type: "boolean", description: "Match regardless of case. Default false." },
+        path: { type: "string", description: "Only search this folder or file, such as CSS/ or blog/. Default: the whole site." },
+      },
+      required: ["pattern"],
+      additionalProperties: false,
+    },
+    eager_input_streaming: true,
+  },
+  {
+    name: "run_checks",
+    description:
+      "Run the editor's checks (the site's content rules: banned words, Liquid, links, local references and more) over the files you changed, and list what they find. Run it before you finish.",
+    input_schema: { type: "object", properties: {}, additionalProperties: false },
+    eager_input_streaming: true,
+  },
+  {
+    name: "view_image",
+    description: "Look at one of the site's images (PNG, JPEG, GIF or WebP, at most 5 MB).",
+    input_schema: {
+      type: "object",
+      properties: { path: { type: "string", description: "The image's path, such as Images/gallery/stage.webp." } },
+      required: ["path"],
+      additionalProperties: false,
+    },
+    eager_input_streaming: true,
+  },
+];
+
+// An error Claude caused and can fix; anything else is the editor's failure.
+class ToolError extends Error {}
+
+export function toLf(text) {
+  return text.replace(/\r\n?/g, "\n");
+}
+
+// "/index.html", "./index.html" and "index.html" are the same file; nothing
+// may leave the site. "" is the site's top folder.
+export function normalisePath(raw) {
+  if (typeof raw !== "string") throw new ToolError("path must be a string.");
+  let path = raw.trim();
+  while (path.startsWith("./")) path = path.slice(2);
+  path = path.replace(/^\/+/, "").replace(/\/+$/, "");
+  if (path === "" || path === ".") return "";
+  if (/[\\\0%]/.test(path) || path.split("/").some((part) => part === "" || part === "." || part === "..")) {
+    throw new ToolError(`"${raw.slice(0, 200)}" isn't a path inside the site.`);
+  }
+  return path;
+}
+
+// Whether Claude may write `path`: { private, newPage } or a ToolError.
+export function writeScope(target, path, exists) {
+  if (target.lockedFiles.includes(path)) throw new ToolError(`${path} is read-only. ${readOnlyReason(target, path)}`);
+  if (fileKind(target, path) === "markdown") return { private: true, newPage: false };
+  if (path === PAGE_MANIFEST) return { private: false, newPage: false };
+  if (TEXT_FOLDERS.some(({ folder, extension }) => path.startsWith(folder) && path.endsWith(extension))) {
+    return { private: false, newPage: false };
+  }
+  if (isPublishedHtml(path)) return { private: false, newPage: !exists };
+  throw new ToolError(`${path} is outside what Ask Claude may change. ${SCOPE}`);
+}
+
+// A new path that differs from an existing file or folder only by case
+// ("css/site.css" beside "CSS/") would be a second file on GitHub.
+function caseClash(paths, path) {
+  const wanted = path.toLowerCase().split("/");
+  for (const existing of paths) {
+    const parts = existing.split("/");
+    for (let depth = 1; depth <= Math.min(parts.length, wanted.length); depth += 1) {
+      const have = parts.slice(0, depth).join("/");
+      if (have.toLowerCase() === wanted.slice(0, depth).join("/") && have !== path.split("/").slice(0, depth).join("/")) {
+        return have;
+      }
+    }
+  }
+  return null;
+}
+
+function numbered(lines, first) {
+  return lines.map((line, index) => `${String(first + index).padStart(6)}\t${line}`).join("\n");
+}
+
+// The lines around an edit, so Claude sees the result without viewing again.
+function around(text, startLine, endLine) {
+  const lines = text.split("\n");
+  const from = Math.max(1, startLine - 3);
+  const to = Math.min(lines.length, endLine + 3);
+  return numbered(lines.slice(from - 1, to), from);
+}
+
+function lineOf(text, offset) {
+  let line = 1;
+  for (let index = text.indexOf("\n"); index !== -1 && index < offset; index = text.indexOf("\n", index + 1)) line += 1;
+  return line;
+}
+
+function occurrences(text, needle) {
+  const found = [];
+  for (let index = text.indexOf(needle); index !== -1; index = text.indexOf(needle, index + 1)) found.push(index);
+  return found;
+}
+
+function requireString(input, name, { allowEmpty = false } = {}) {
+  const value = input[name];
+  if (typeof value !== "string" || (!allowEmpty && value === "")) throw new ToolError(`${name} must be a${allowEmpty ? "" : " non-empty"} string.`);
+  return value;
+}
+
+// search(files, query): search-lines.js's searchLines, run where it can be
+// stopped (search-runner.js's searchInWorker in the editor). Required, so a
+// runaway regular expression never runs on the main thread.
+export function createToolRunner({ workspace, target, search }) {
+  if (typeof search !== "function") throw new TypeError("createToolRunner needs a search function.");
+  const has = (path) => workspace.paths().includes(path);
+
+  async function readExisting(path, effects) {
+    if (BINARY.test(path)) {
+      throw new ToolError(IMAGE_TYPES[extensionOf(path)] ? `${path} is an image: use view_image to look at it.` : `${path} isn't a text file.`);
+    }
+    if (!has(path)) throw new ToolError(`There is no file ${path}.`);
+    let text;
+    try {
+      text = await workspace.readText(path);
+    } catch (error) {
+      // TextDecoder({ fatal: true }) throws a TypeError for bytes that aren't UTF-8.
+      if (error instanceof TypeError) throw new ToolError(`${path} isn't UTF-8 text.`);
+      throw error;
+    }
+    if (text === null) throw new ToolError(`There is no file ${path}.`);
+    if (isPrivatePath(path)) effects.privateRead.add(path);
+    return text;
+  }
+
+  async function write(path, text, scope, effects) {
+    await workspace.writeText(path, text);
+    effects.changed.add(path);
+    if (scope.private) effects.privateChanged.add(path);
+  }
+
+  function listing(path) {
+    const prefix = path ? `${path}/` : "";
+    const entries = new Set();
+    for (const file of workspace.paths()) {
+      if (!file.startsWith(prefix)) continue;
+      const parts = file.slice(prefix.length).split("/");
+      entries.add(parts.length === 1 ? parts[0] : `${parts[0]}/`);
+      if (parts.length === 2) entries.add(`${parts[0]}/${parts[1]}`);
+      else if (parts.length > 2) entries.add(`${parts[0]}/${parts[1]}/`);
+    }
+    const sorted = [...entries].sort();
+    const shown = sorted.slice(0, MAX_LISTING).map((entry) => `${prefix}${entry}`);
+    const more = sorted.length > MAX_LISTING ? `\n… and ${sorted.length - MAX_LISTING} more: view a folder inside it.` : "";
+    return `Files and folders up to two levels inside ${path || "the site"}:\n${shown.join("\n")}${more}`;
+  }
+
+  async function view(input, effects) {
+    const path = normalisePath(input.path);
+    const isFolder = workspace.paths().some((file) => file.startsWith(path ? `${path}/` : ""));
+    if (!has(path) && isFolder) return listing(path);
+    const lines = (await readExisting(path, effects)).split("\n");
+    if (lines.at(-1) === "") lines.pop();
+    let first = 1;
+    let last = lines.length;
+    if (input.view_range !== undefined) {
+      const range = input.view_range;
+      if (!Array.isArray(range) || range.length !== 2 || !range.every(Number.isInteger)) {
+        throw new ToolError("view_range must be two whole numbers: [first line, last line], with -1 for the end.");
+      }
+      [first, last] = [range[0], range[1] === -1 ? lines.length : range[1]];
+      if (first < 1 || first > Math.max(lines.length, 1) || last < first || last > lines.length) {
+        throw new ToolError(`view_range [${range.join(", ")}] is outside ${path}, which has ${lines.length} lines.`);
+      }
+    }
+    let shown = lines.slice(first - 1, last);
+    let note = "";
+    let size = 0;
+    for (let index = 0; index < shown.length; index += 1) {
+      size += shown[index].length + 8;
+      if (size > MAX_VIEW_CHARS) {
+        note = `\n… cut at line ${first + index - 1} of ${lines.length}: use view_range to read on from line ${first + index}.`;
+        shown = shown.slice(0, index);
+        break;
+      }
+    }
+    return `${path}:\n${numbered(shown, first)}${note}`;
+  }
+
+  async function strReplace(input, effects) {
+    const path = normalisePath(input.path);
+    if (!path) throw new ToolError("path must name a file.");
+    const scope = writeScope(target, path, has(path));
+    const oldText = toLf(requireString(input, "old_str"));
+    const newText = toLf(input.new_str === undefined ? "" : requireString(input, "new_str", { allowEmpty: true }));
+    const text = await readExisting(path, effects);
+    const found = occurrences(text, oldText);
+    if (!found.length) throw new ToolError(`old_str isn't in ${path}. It must match exactly, spaces and line breaks included: view the file first.`);
+    if (found.length > 1) {
+      const lines = found.map((offset) => lineOf(text, offset)).join(", ");
+      throw new ToolError(`old_str is in ${path} ${found.length} times (lines ${lines}). Include more of the text around it, so it matches once.`);
+    }
+    const updated = text.slice(0, found[0]) + newText + text.slice(found[0] + oldText.length);
+    await write(path, updated, scope, effects);
+    const start = lineOf(updated, found[0]);
+    const end = start + newText.split("\n").length - 1;
+    return `Edited ${path}. Lines ${start}–${end} and around them now read:\n${around(updated, start, end)}`;
+  }
+
+  async function insert(input, effects) {
+    const path = normalisePath(input.path);
+    if (!path) throw new ToolError("path must name a file.");
+    const scope = writeScope(target, path, has(path));
+    let insertText = toLf(requireString(input, "insert_text"));
+    const text = await readExisting(path, effects);
+    const lines = text.split("\n");
+    const count = lines.at(-1) === "" ? lines.length - 1 : lines.length;
+    const after = input.insert_line;
+    if (!Number.isInteger(after) || after < 0 || after > count) {
+      throw new ToolError(`insert_line must be a whole number from 0 (before the first line) to ${count} (after the last) for ${path}.`);
+    }
+    if (!insertText.endsWith("\n")) insertText += "\n";
+    let offset = 0;
+    for (let line = 0; line < after; line += 1) offset = text.indexOf("\n", offset) + 1 || text.length;
+    // After a last line with no line break, start a new line first.
+    const prefix = offset === text.length && text !== "" && !text.endsWith("\n") ? "\n" : "";
+    const updated = text.slice(0, offset) + prefix + insertText + text.slice(offset);
+    await write(path, updated, scope, effects);
+    const end = after + insertText.split("\n").length - 1;
+    return `Inserted into ${path} after line ${after}. Lines ${after + 1}–${end} and around them now read:\n${around(updated, after + 1, end)}`;
+  }
+
+  async function create(input, effects) {
+    const path = normalisePath(input.path);
+    if (!path) throw new ToolError("path must name a file.");
+    if (has(path)) throw new ToolError(`${path} already exists. Change it with str_replace or insert, so only what changes is rewritten.`);
+    const clash = caseClash(workspace.paths(), path);
+    if (clash) throw new ToolError(`${path} differs only in case from ${clash}, which exists. Use the existing name.`);
+    const scope = writeScope(target, path, false);
+    let text = toLf(requireString(input, "file_text", { allowEmpty: true }));
+    if (!text.endsWith("\n")) text += "\n";
+    await write(path, text, scope, effects);
+    const lines = text.split("\n").length - 1;
+    const page = scope.newPage
+      ? ` A new page must start with the site's front matter, and must be added to ${PAGE_MANIFEST} or the site's CI fails.`
+      : "";
+    return `Created ${path} (${lines} line${lines === 1 ? "" : "s"}).${page}`;
+  }
+
+  async function searchSite(input, effects) {
+    const pattern = requireString(input, "pattern");
+    if (pattern.length > MAX_PATTERN) throw new ToolError(`pattern is ${pattern.length} characters; at most ${MAX_PATTERN}.`);
+    for (const flag of ["regex", "ignore_case"]) {
+      if (input[flag] !== undefined && typeof input[flag] !== "boolean") throw new ToolError(`${flag} must be true or false.`);
+    }
+    const within = input.path === undefined ? "" : normalisePath(input.path);
+    if (input.regex) {
+      try {
+        new RegExp(pattern, input.ignore_case ? "i" : "");
+      } catch (error) {
+        throw new ToolError(`pattern isn't a valid regular expression: ${error.message}`);
+      }
+    }
+    const files = workspace
+      .paths()
+      .filter((path) => !BINARY.test(path) && (!within || path === within || path.startsWith(`${within}/`)))
+      .sort();
+    // The texts are read here, unsaved working copies included; the matching
+    // runs in search(), off the main thread (search-runner.js).
+    const texts = [];
+    let unreadable = 0;
+    for (const path of files.slice(0, MAX_SEARCH_FILES)) {
+      let text;
+      try {
+        text = await workspace.readText(path);
+      } catch {
+        unreadable += 1;
+        continue;
+      }
+      if (text !== null) texts.push({ path, text });
+    }
+    let outcome;
+    try {
+      outcome = await search(texts, { pattern, regex: Boolean(input.regex), ignoreCase: Boolean(input.ignore_case) });
+    } catch (error) {
+      // Only a regular expression can backtrack; plain text is slow only over
+      // many files.
+      if (error instanceof SearchTimeout) {
+        throw new ToolError(
+          input.regex
+            ? `${error.message} The pattern backtracks too much: use plain text or a simpler expression.`
+            : `${error.message} Give a path to search fewer files.`,
+        );
+      }
+      throw error;
+    }
+    const { hits, total, skippedLines, foundPaths } = outcome;
+    for (const path of foundPaths) if (isPrivatePath(path)) effects.privateRead.add(path);
+    const notes = [];
+    if (total > hits.length) notes.push(`${total - hits.length} more matches not shown: narrow the pattern or the path.`);
+    if (files.length > MAX_SEARCH_FILES) notes.push(`Only the first ${MAX_SEARCH_FILES} of ${files.length} files were searched: give a path.`);
+    if (skippedLines) notes.push(`${skippedLines} lines over ${MAX_SEARCH_LINE} characters (minified files) were skipped.`);
+    if (unreadable) notes.push(`${unreadable} files weren't UTF-8 text and were skipped.`);
+    const found = hits.length ? hits.join("\n") : "No matches.";
+    return [found, ...notes].join("\n");
+  }
+
+  async function runChecks() {
+    const findings = await workspace.runChecks();
+    if (!findings.length) return "No problems found in the files you changed.";
+    return findings.map(({ path, level, message }) => `- ${level}: ${path}: ${message}`).join("\n");
+  }
+
+  async function viewImage(input) {
+    const path = normalisePath(input.path);
+    const mediaType = IMAGE_TYPES[extensionOf(path)];
+    if (!mediaType) throw new ToolError(`${path} isn't a PNG, JPEG, GIF or WebP image.`);
+    if (!has(path)) throw new ToolError(`There is no file ${path}.`);
+    const image = await workspace.readImage(path);
+    if (image.bytes > MAX_IMAGE_BYTES) throw new ToolError(`${path} is over 5 MB; look at one of its smaller versions instead.`);
+    return [
+      { type: "text", text: `${path} (${Math.round(image.bytes / 1024)} KB)` },
+      { type: "image", source: { type: "base64", media_type: image.mediaType ?? mediaType, data: image.data } },
+    ];
+  }
+
+  async function dispatch(block, effects) {
+    const input = block.input;
+    if (!input || typeof input !== "object" || Array.isArray(input)) throw new ToolError("The tool's input must be an object.");
+    if (block.name === "str_replace_based_edit_tool") {
+      const commands = { view, str_replace: strReplace, insert, create };
+      const command = commands[input.command];
+      if (!command || !Object.hasOwn(commands, input.command)) {
+        throw new ToolError(`The command ${JSON.stringify(input.command)} isn't available here: use view, str_replace, insert or create.`);
+      }
+      return command(input, effects);
+    }
+    if (block.name === "search_site") return searchSite(input, effects);
+    if (block.name === "run_checks") return runChecks();
+    if (block.name === "view_image") return viewImage(input);
+    throw new ToolError(`There is no tool called ${block.name}.`);
+  }
+
+  // One tool call → { result: a tool_result block, effects }. `effects` says
+  // what to tell Tom: the private files read and changed, and every file changed.
+  return async function runTool(block) {
+    const effects = { changed: new Set(), privateRead: new Set(), privateChanged: new Set() };
+    let content;
+    let isError = false;
+    try {
+      content = await dispatch(block, effects);
+    } catch (error) {
+      isError = true;
+      content = error instanceof ToolError ? error.message : `The editor couldn't run this: ${error?.message ?? error}`;
+    }
+    const result = { type: "tool_result", tool_use_id: block.id, content, ...(isError ? { is_error: true } : {}) };
+    return {
+      result,
+      effects: { changed: [...effects.changed], privateRead: [...effects.privateRead], privateChanged: [...effects.privateChanged] },
+    };
+  };
+}
+
+function extensionOf(path) {
+  const dot = path.lastIndexOf(".");
+  return dot === -1 ? "" : path.slice(dot).toLowerCase();
+}

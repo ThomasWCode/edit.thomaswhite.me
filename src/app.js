@@ -4,7 +4,9 @@
 // the interface.
 
 import { AuthNetworkError, SignedOutError } from "./auth.js";
-import { changedLines, checkPage, checkSite, curlQuotes, isExternalRedirect, siteContext } from "./checks.js";
+import { asClaudeChange, changedLines, checkPage, checkSite, curlQuotes, isExternalRedirect, siteContext } from "./checks.js";
+import { createClaudePanel } from "./claude-panel.js";
+import { PAGE_MANIFEST } from "./claude-tools.js";
 import { bodyText, commitMessageFor, describeFile, forAi, noteOf, summarise } from "./describe.js";
 import { confirmAction, openDialog, promptText } from "./dialogs.js";
 import {
@@ -40,7 +42,7 @@ import { newPostSource, normaliseMarkdown, recordSlugs } from "./markdown-files.
 import { attribute, blockText, buildPageModel, collapse, EDITOR_DRAFT_KINDS, pageTitle, previousElementSibling, textOf } from "./page-model.js";
 import { createPreview } from "./preview.js";
 import { BusyError, createPublishFlow, SaveConflictError } from "./publish-flow.js";
-import { fallbackLabel, isPublishedHtml, labelFromTitle, liveUrl, markdownFiles, readOnlyReason, sortPages } from "./site-files.js";
+import { fallbackLabel, fileKind, isPublishedHtml, labelFromTitle, liveUrl, markdownFiles, movesBaselines, readOnlyReason, sortPages } from "./site-files.js";
 import { addAfter, removalInfo, removeBlock } from "./structure.js";
 import { createWorkingStore } from "./working-store.js";
 
@@ -87,7 +89,8 @@ export function describeError(error, target) {
 
 // `suggest(kind, changes)` asks for an AI suggestion (src/suggest.js); null
 // hides the "Suggest with AI" buttons.
-export function createApp({ target, client, user, onSignedOut, suggest = null }) {
+// `claude` is { getClient, store } for Ask Claude (editor.js), or null without it.
+export function createApp({ target, client, user, onSignedOut, suggest = null, claude = null }) {
   const store = createWorkingStore({ storage: sessionStorage, target });
   const entries = new Map();
   let currentPath = null;
@@ -104,6 +107,10 @@ export function createApp({ target, client, user, onSignedOut, suggest = null })
   let describingBranch = false;
   let publishOpenings = 0;
   let draftMode = readDraftMode();
+  // Ask Claude's panel (made in wireInterface), and whether Claude is working:
+  // editing, Save, Publish and Undo wait until it finishes.
+  let claudePanel = null;
+  let claudeBusy = false;
 
   const flow = createPublishFlow({
     client,
@@ -150,7 +157,7 @@ export function createApp({ target, client, user, onSignedOut, suggest = null })
       path,
       kind,
       loadedSha: sha ?? null,
-      label: kind === "page" ? fallbackLabel(path) : markdownLabel(path),
+      label: kind === "page" ? fallbackLabel(path) : kind === "markdown" ? markdownLabel(path) : path,
       status: "unloaded",
       loading: null,
       original: null,
@@ -162,6 +169,8 @@ export function createApp({ target, client, user, onSignedOut, suggest = null })
       stale: null,
       isNew: false,
       error: null,
+      // Before Claude's first change, while it waits for Tom's review: { working, log }.
+      claude: null,
     };
   }
 
@@ -189,8 +198,12 @@ export function createApp({ target, client, user, onSignedOut, suggest = null })
     for (const path of store.paths()) {
       const record = store.load(path);
       if (next.has(path) || !record) continue;
+      if (files.has(path) && !record.isNew) {
+        keep(path, "text");
+        continue;
+      }
       if (record.isNew) {
-        const entry = entries.get(path) || makeEntry(path, "markdown", null);
+        const entry = entries.get(path) || makeEntry(path, fileKind(target, path), null);
         entry.isNew = true;
         next.set(path, entry);
       } else {
@@ -241,6 +254,11 @@ export function createApp({ target, client, user, onSignedOut, suggest = null })
       } finally {
         entry.loading = null;
         renderFileList();
+        // A change by Claude kept over a reload waits for review again.
+        if (entry.claude) {
+          renderClaudeReview();
+          renderTopbar();
+        }
       }
       return entry;
     })();
@@ -260,6 +278,9 @@ export function createApp({ target, client, user, onSignedOut, suggest = null })
       entry.working = record.working;
       entry.log = Array.isArray(record.log) ? record.log : [];
       entry.stale = aside.length ? aside : null;
+      // The undo steps aren't kept over a reload, so Undo can no longer reach
+      // the snapshot: only Accept or Reject ends the review.
+      entry.claude = record.claude && typeof record.claude.working === "string" ? { ...record.claude, undoDepth: -1 } : null;
       if (record.isNew) entry.isNew = true;
       if (entry.kind === "page") {
         try {
@@ -267,6 +288,7 @@ export function createApp({ target, client, user, onSignedOut, suggest = null })
         } catch {
           entry.working = entry.original;
           entry.model = entry.originalModel;
+          entry.claude = null;
           persist(entry);
         }
       }
@@ -277,11 +299,11 @@ export function createApp({ target, client, user, onSignedOut, suggest = null })
   }
 
   function storedRecord(entry, working = entry.working) {
-    return { loadedSha: entry.loadedSha, original: entry.original, working, log: entry.log, isNew: entry.isNew, stale: entry.stale };
+    return { loadedSha: entry.loadedSha, original: entry.original, working, log: entry.log, isNew: entry.isNew, stale: entry.stale, claude: entry.claude };
   }
 
   function persist(entry) {
-    if (isDirty(entry) || entry.stale) store.save(entry.path, storedRecord(entry));
+    if (isDirty(entry) || entry.stale || entry.claude) store.save(entry.path, storedRecord(entry));
     else store.remove(entry.path);
   }
 
@@ -337,7 +359,12 @@ export function createApp({ target, client, user, onSignedOut, suggest = null })
 
   function pushUndo(entry) {
     entry.undo.push({ working: entry.working, log: entry.log.map((item) => ({ ...item })) });
-    if (entry.undo.length > UNDO_LIMIT) entry.undo.shift();
+    if (entry.undo.length > UNDO_LIMIT) {
+      entry.undo.shift();
+      // The snapshot from before Claude's change, once dropped, can't be
+      // undone back to: only Accept or Reject then ends the review (-1).
+      if (entry.claude) entry.claude.undoDepth = entry.claude.undoDepth > 0 ? entry.claude.undoDepth - 1 : -1;
+    }
   }
 
   function recordText(entry, key, before, after) {
@@ -445,6 +472,7 @@ export function createApp({ target, client, user, onSignedOut, suggest = null })
     renderTopbar();
     if (entry.kind === "page") preview.setChangedKeys(changedKeys(entry));
     renderPanel();
+    renderClaudeReview();
     preview.refreshToolbar();
   }
 
@@ -488,18 +516,38 @@ export function createApp({ target, client, user, onSignedOut, suggest = null })
   function undo() {
     preview.finishEditing();
     const entry = current();
-    if (!entry || !entry.undo.length) return;
+    if (!entry || !entry.undo.length || claudeBusy) return;
     const previous = entry.undo.pop();
     entry.working = previous.working;
     entry.log = previous.log;
     generation += 1;
+    // Every change Claude made is taken back: nothing is left to review, and
+    // a file Claude created goes.
+    if (entry.claude && entry.undo.length <= entry.claude.undoDepth) {
+      const { created } = entry.claude;
+      entry.claude = null;
+      if (created) {
+        dropNewFile(entry);
+        return;
+      }
+    }
     if (entry.kind === "page") {
       entry.model = buildModel(entry, entry.working);
       preview.render(entry.model);
     } else {
-      $("markdown-editor").value = entry.working;
+      showText(entry);
     }
     afterChange(entry);
+  }
+
+  // A new file goes from the list and the store; another file opens if it was open.
+  async function dropNewFile(entry) {
+    store.remove(entry.path);
+    entries.delete(entry.path);
+    renderFileList();
+    renderTopbar();
+    renderClaudeReview();
+    if (entry.path === currentPath) await open(firstPagePath());
   }
 
   async function discardPage() {
@@ -513,11 +561,9 @@ export function createApp({ target, client, user, onSignedOut, suggest = null })
       kind: "danger",
     });
     if (!confirmed) return;
+    entry.claude = null;
     if (entry.isNew) {
-      store.remove(entry.path);
-      entries.delete(entry.path);
-      renderFileList();
-      await open(firstPagePath());
+      await dropNewFile(entry);
       return;
     }
     entry.working = entry.original;
@@ -526,7 +572,7 @@ export function createApp({ target, client, user, onSignedOut, suggest = null })
     entry.log = [];
     generation += 1;
     if (entry.kind === "page") await preview.render(entry.model);
-    else $("markdown-editor").value = entry.working;
+    else showText(entry);
     afterChange(entry);
   }
 
@@ -744,11 +790,44 @@ export function createApp({ target, client, user, onSignedOut, suggest = null })
     return draft.key === blockKey ? "Done" : `Done: “${snippet(textOf(draft.node), 18)}”`;
   }
 
+  // A block, or the words selected in it, quoted in the next message to Claude.
+  function quoteBlock(key) {
+    const entry = current();
+    if (!entry || !entry.model || !claudePanel) return;
+    const words = preview.lastSelection();
+    if (words && words.key === key && words.text.trim()) {
+      claudePanel.addQuote({ path: entry.path, what: "selected words", text: words.text });
+      return;
+    }
+    const tag = entry.model.nodeOf.get(key)?.tagName ?? "";
+    const what = tag === "p" ? "a paragraph" : tag === "li" ? "a list item" : /^h[1-6]$/.test(tag) ? "a heading" : "a block";
+    claudePanel.addQuote({ path: entry.path, what, text: blockText(entry.model, key) });
+  }
+
+  // The words selected in the open file, for the panel's Quote selection.
+  function takeQuote() {
+    const entry = current();
+    if (!entry || entry.status !== "ready") return null;
+    if (entry.kind === "page") {
+      const words = preview.lastSelection();
+      return words && words.text.trim() ? { path: entry.path, what: "selected words", text: words.text } : null;
+    }
+    const editor = $("markdown-editor");
+    const { selectionStart: start, selectionEnd: end, value } = editor;
+    if (start === end || !value.slice(start, end).trim()) return null;
+    const first = value.slice(0, start).split("\n").length;
+    const last = first + value.slice(start, end).replace(/\n$/, "").split("\n").length - 1;
+    return { path: entry.path, what: first === last ? `line ${first}` : `lines ${first}–${last}`, text: value.slice(start, end) };
+  }
+
   function toolbarActions(key) {
     const entry = current();
-    if (!entry || !entry.model || entry.model.readOnly) return [];
+    if (!entry || !entry.model) return [];
+    // Quoting works on read-only pages and locked blocks too: Claude can read them.
+    const quote = claudePanel && claudePanel.isOpen ? [{ label: "Quote", title: "Quote this in your next message to Claude (the words selected in it, or the whole block)", run: () => quoteBlock(key) }] : [];
+    if (entry.model.readOnly) return quote;
     const block = entry.model.blockByKey.get(key);
-    if (!block || block.lock) return [];
+    if (!block || block.lock) return quote;
     const actions = [];
     // The editor's own draft this block is in (itself or around it).
     const around = draftAround(entry.model, block.node);
@@ -780,7 +859,7 @@ export function createApp({ target, client, user, onSignedOut, suggest = null })
       actions.push({ label: "+", title: `Add a ${what} after this`, run: () => runAddAfter(block.structuralKey) });
       actions.push({ label: "×", title: `Remove this ${what}`, kind: "danger", run: () => runRemove(block.structuralKey) });
     }
-    return actions;
+    return [...actions, ...quote];
   }
 
   // ---- Opening files -------------------------------------------------------------
@@ -793,6 +872,8 @@ export function createApp({ target, client, user, onSignedOut, suggest = null })
     preview.finishEditing();
     syncMarkdown();
     currentPath = path;
+    // The box still holds the last file until this one is shown in it.
+    textShown = null;
     selection = null;
     preview.clearSelection();
     try {
@@ -839,7 +920,7 @@ export function createApp({ target, client, user, onSignedOut, suggest = null })
       $("frame-wrap").hidden = true;
       const editor = $("markdown-editor");
       editor.hidden = false;
-      editor.value = entry.working;
+      showText(entry);
       editor.readOnly = false;
     }
     renderPanel();
@@ -849,9 +930,19 @@ export function createApp({ target, client, user, onSignedOut, suggest = null })
   // The Markdown box into its file, and into sessionStorage at once: typing
   // otherwise reaches it only after a pause (the box's input handler).
   let markdownTimer = null;
+  // The path whose working copy the text box holds. open() changes the
+  // current file before the new one has loaded and been put in the box, so
+  // the box is synced back only into the file it shows.
+  let textShown = null;
+  function showText(entry) {
+    $("markdown-editor").value = entry.working;
+    textShown = entry.path;
+  }
+
+  // The text box (Markdown and other text files) into its file.
   function syncMarkdown() {
     const entry = current();
-    if (!entry || entry.kind !== "markdown" || entry.status !== "ready") return;
+    if (!entry || entry.kind === "page" || entry.status !== "ready" || textShown !== entry.path) return;
     const value = $("markdown-editor").value;
     if (value !== entry.working) {
       pushUndo(entry);
@@ -861,27 +952,182 @@ export function createApp({ target, client, user, onSignedOut, suggest = null })
     persist(entry);
   }
 
+  // ---- Ask Claude's workspace ---------------------------------------------------------
+  //
+  // What claude-tools.js reads and writes: the working copies, Tom's unsaved
+  // edits included. Reading a file that isn't open fetches its text from
+  // GitHub (kept by SHA) without adding it to the file list; only a change
+  // does that. Every change Claude makes goes through applyClaudeChange().
+
+  const blobTexts = new Map();
+
+  function claudePaths() {
+    const paths = new Set(flow.state.files.keys());
+    for (const entry of entries.values()) if (entry.isNew && entry.status !== "gone") paths.add(entry.path);
+    return [...paths];
+  }
+
+  async function claudeReadText(path) {
+    const entry = entries.get(path);
+    if (entry && entry.status !== "gone") {
+      await ensureLoaded(entry);
+      if (entry.status === "error") throw entry.error;
+      if (entry === current()) {
+        preview.finishEditing();
+        syncMarkdown();
+      }
+      return entry.working;
+    }
+    const sha = flow.state.files.get(path);
+    if (!sha) return null;
+    if (!blobTexts.has(sha)) blobTexts.set(sha, await client.getBlobText(sha));
+    return blobTexts.get(sha);
+  }
+
+  async function claudeReadImage(path) {
+    const sha = flow.state.files.get(path);
+    if (!sha) throw new Error(`${path} isn't on GitHub yet.`);
+    return client.getBlobBase64(sha);
+  }
+
+  // A change by Claude: the file's text before Claude's first change waits in
+  // `entry.claude` (kept in sessionStorage with the edits) until Tom accepts or
+  // rejects it. Undo takes back Claude's changes one at a time, as it does
+  // Tom's. A live element with a new version waiting stays as it is, as when
+  // typing; the refusal goes back to Claude as the tool's error.
+  async function applyClaudeChange(path, text) {
+    preview.finishEditing();
+    syncMarkdown();
+    let entry = entries.get(path);
+    // Tom's edits kept aside for a file no longer on GitHub are his alone: a
+    // new file there would take them over, and Reject would delete them.
+    if (entry && entry.status === "gone") {
+      throw new Error(`${path} has unsaved edits kept aside under “No longer on GitHub”. Ask Tom to discard them first, or use another path.`);
+    }
+    // Put back if the change is refused.
+    const previous = entry;
+    let created = false;
+    if (!entry) {
+      const sha = flow.state.files.get(path) ?? null;
+      entry = makeEntry(path, fileKind(target, path), sha);
+      entry.isNew = sha === null;
+      created = entry.isNew;
+      entries.set(path, entry);
+    }
+    await ensureLoaded(entry);
+    if (entry.status !== "ready") throw new Error(`${path} couldn't be loaded: ${describeError(entry.error, target)}`);
+    let model = null;
+    if (entry.kind === "page") {
+      model = buildModel(entry, text);
+      refuseWaitingChange(entry.model, model);
+      // A page the editor couldn't edit (no front matter, no main, an
+      // unclosed tag) is refused, unless it was one already.
+      const wasReadOnly = entry.working.trim() && entry.model ? entry.model.readOnly : null;
+      if (model.readOnly && !wasReadOnly) {
+        if (entry !== previous) {
+          if (previous) entries.set(path, previous);
+          else entries.delete(path);
+          renderFileList();
+        }
+        throw new Error(
+          `that would leave ${path} a page the editor can't edit: ${model.readOnly} Every page starts with the site's front matter (the lines "---", "permalink: /its-address/", "---") and has <main id="main-content">.`,
+        );
+      }
+    }
+    // `created`: Reject removes the file. `undoDepth`: undoing back to this
+    // depth takes back every change Claude made, so nothing waits for review.
+    // `text`: the file as Claude's last change left it, so the review can tell
+    // when it has changed since; `mixed`, that it did between two of them.
+    if (entry.claude && typeof entry.claude.text === "string" && entry.working !== entry.claude.text) entry.claude.mixed = true;
+    if (!entry.claude) entry.claude = { working: entry.working, log: entry.log.map((item) => ({ ...item })), created, undoDepth: entry.undo.length };
+    pushUndo(entry);
+    entry.working = text;
+    entry.claude.text = text;
+    if (model) entry.model = model;
+    generation += 1;
+    recordAction(entry, "Changed by Claude", { reshaped: true, byClaude: true });
+    if (entry === current()) {
+      if (entry.kind === "page") await preview.render(entry.model);
+      else showText(entry);
+    }
+    afterChange(entry);
+  }
+
+  // The checks over the files Claude has changed, as run_checks reports them.
+  async function claudeChecks() {
+    await prefetchAll();
+    const context = checkContext();
+    const findings = [];
+    const changed = [...entries.values()].filter((entry) => entry.claude && entry.status === "ready");
+    for (const entry of changed) {
+      if (entry.kind === "page") {
+        for (const finding of asClaudeChange(checkPage(entry.model, entry.originalModel, context))) {
+          findings.push({ path: entry.path, level: finding.level, message: finding.line ? `line ${finding.line}: ${finding.message}` : finding.message });
+        }
+      } else if (!entry.working.trim()) {
+        findings.push({ path: entry.path, level: "block", message: "This file is empty." });
+      }
+    }
+    if (changed.some((entry) => entry.kind === "page")) {
+      for (const finding of checkSite(checkedModels(), { slugs: recordSlugsNow() })) {
+        findings.push({ path: finding.path || "the site", level: finding.level, message: finding.message });
+      }
+    }
+    return findings;
+  }
+
+  const claudeWorkspace = {
+    paths: claudePaths,
+    readText: claudeReadText,
+    writeText: applyClaudeChange,
+    readImage: claudeReadImage,
+    runChecks: claudeChecks,
+  };
+
   // ---- Checks and Save -------------------------------------------------------------
 
-  function checkContext() {
-    const pages = pageEntries()
-      .filter((entry) => entry.status === "ready" && entry.model)
-      .map((entry) => ({ permalink: entry.model.permalink, ids: entry.model.ids, externalRedirect: isExternalRedirect(entry.model) }));
-    const files = [...flow.state.files.keys(), ...[...entries.values()].filter((entry) => entry.isNew).map((entry) => entry.path)];
+  // Each check sees the working copies, or with `saving` the site as Save
+  // would leave it: a file whose Claude changes wait for review is left out
+  // of the commit whole, so it counts as on GitHub (a new one, not at all).
+  const waitsOut = (entry, saving) => saving && Boolean(entry.claude);
+
+  // The page models the checks judge: see waitsOut.
+  function checkedModels(saving = false) {
+    return pageEntries()
+      .filter((entry) => entry.status === "ready" && entry.model && !(waitsOut(entry, saving) && entry.isNew))
+      .map((entry) => (waitsOut(entry, saving) ? entry.originalModel : entry.model));
+  }
+
+  function checkContext(saving = false) {
+    const pages = checkedModels(saving).map((model) => ({ permalink: model.permalink, ids: model.ids, externalRedirect: isExternalRedirect(model) }));
+    const files = [...flow.state.files.keys(), ...[...entries.values()].filter((entry) => entry.isNew && !waitsOut(entry, saving)).map((entry) => entry.path)];
     return siteContext({ pages, files });
   }
 
-  function recordSlugsNow() {
+  function recordSlugsNow(saving = false) {
     const record = entries.get(target.markdown.record);
-    return record && record.status === "ready" ? recordSlugs(record.working) : null;
+    if (!record || record.status !== "ready") return null;
+    if (!waitsOut(record, saving)) return recordSlugs(record.working);
+    return record.isNew ? null : recordSlugs(record.original);
   }
 
   async function startSave() {
     preview.finishEditing();
     syncMarkdown();
     typing = false;
-    const dirty = dirtyEntries();
+    // Files whose Claude changes wait for review stay out of the save. Read
+    // again once the files have loaded: Claude may have started meanwhile.
+    let waiting = dirtyEntries().filter((entry) => entry.claude);
+    let dirty = dirtyEntries().filter((entry) => !entry.claude);
     renderTopbar();
+    if (claudeBusy && (dirty.length || waiting.length)) {
+      toast("Claude is still working. Save when it has finished, or press Stop.", "warning");
+      return;
+    }
+    if (!dirty.length && waiting.length && !flow.state.busy) {
+      toast(`Claude's changes to ${waitingNames(waiting)} wait for your review: accept them in Ask Claude to save them.`, "warning");
+      return;
+    }
     if (!dirty.length || flow.state.busy) return;
     setStatus("Checking the site before saving…");
     // The site-wide checks need every page and the record. A file that failed
@@ -905,8 +1151,21 @@ export function createApp({ target, client, user, onSignedOut, suggest = null })
       renderTopbar();
       return;
     }
+    if (claudeBusy) {
+      toast("Claude started working while the site loaded. Save when it has finished, or press Stop.", "warning");
+      renderTopbar();
+      return;
+    }
+    waiting = dirtyEntries().filter((entry) => entry.claude);
+    dirty = dirtyEntries().filter((entry) => !entry.claude);
+    if (!dirty.length) {
+      if (waiting.length) toast(`Claude's changes to ${waitingNames(waiting)} wait for your review: accept them in Ask Claude to save them.`, "warning");
+      renderTopbar();
+      return;
+    }
     const unreadable = [...entries.values()].filter((entry) => entry.status === "error");
-    const context = checkContext();
+    // Judged as the commit leaves the site: waiting files as they are on GitHub.
+    const context = checkContext(true);
     const emptyFile = {
       level: "block",
       code: "empty-file",
@@ -918,15 +1177,14 @@ export function createApp({ target, client, user, onSignedOut, suggest = null })
       entry,
       findings:
         entry.kind === "page"
-          ? checkPage(entry.model, entry.originalModel, context)
+          ? madeByClaude(entry)
+            ? asClaudeChange(checkPage(entry.model, entry.originalModel, context))
+            : checkPage(entry.model, entry.originalModel, context)
           : entry.working.trim()
             ? []
             : [emptyFile],
     }));
-    const siteFindings = checkSite(
-      pageEntries().filter((entry) => entry.status === "ready").map((entry) => entry.model),
-      { slugs: recordSlugsNow() },
-    );
+    const siteFindings = checkSite(checkedModels(true), { slugs: recordSlugsNow(true) });
     for (const entry of unreadable) {
       siteFindings.push({
         level: "warn",
@@ -949,13 +1207,17 @@ export function createApp({ target, client, user, onSignedOut, suggest = null })
     });
     const choice = await openDialog($("save-dialog"), {
       title: "Save to GitHub",
-      body: (close) => saveDialogBody(results, siteFindings, close, message.element),
+      body: (close) => saveDialogBody(results, siteFindings, close, message.element, waiting),
       actions: [
         { label: "Cancel", value: null },
         { label: `Save ${dirty.length} ${dirty.length === 1 ? "file" : "files"}`, value: "save", kind: "primary", disabled: blocking.length > 0 },
       ],
     });
-    if (choice === "save") await doSave(dirty, message.read());
+    // Never commit a change still waiting for review, whenever Claude made it.
+    if (choice === "save" && (claudeBusy || dirty.some((entry) => entry.claude))) {
+      toast("Claude changed a file while the Save dialog was open: review its change, then Save again.", "warning");
+      renderTopbar();
+    } else if (choice === "save") await doSave(dirty, message.read());
     else if (choice && typeof choice === "object") await choice.run();
   }
 
@@ -1097,7 +1359,7 @@ export function createApp({ target, client, user, onSignedOut, suggest = null })
     return visit(node);
   }
 
-  function saveDialogBody(results, siteFindings, close, messageElement) {
+  function saveDialogBody(results, siteFindings, close, messageElement, waiting = []) {
     const sections = [];
     const siteBlocking = siteFindings.filter((finding) => finding.level === "block");
     if (siteFindings.length) {
@@ -1105,7 +1367,7 @@ export function createApp({ target, client, user, onSignedOut, suggest = null })
         h("section", { class: "save-file" }, h("h3", {}, "Across the site"), h("ul", { class: "finding-list" }, siteFindings.map((finding) => findingItem(finding, entries.get(finding.path), close)))),
       );
     }
-    const baseline = results.some(({ entry }) => target.visualBaselinePages.includes(entry.path));
+    const baseline = results.some(({ entry }) => movesBaselines(target, entry.path));
     for (const { entry, findings } of results) {
       const text = entry.kind === "markdown" ? normaliseMarkdown(entry.working) : entry.working;
       const counts = countLineChanges(entry.original || "", text);
@@ -1121,9 +1383,10 @@ export function createApp({ target, client, user, onSignedOut, suggest = null })
       );
     }
     const notes = [];
-    if (baseline) notes.push("The homepage, Programming or Gallery changed: Publish refreshes their screenshot baselines on GitHub first.");
+    if (baseline) notes.push("This can change how the homepage, Programming or Gallery look: Publish refreshes their screenshot baselines on GitHub first.");
     if (flow.state.pr) notes.push("The pull request is open, so its checks run again on this save (about 19 minutes of Windows Actions time).");
     else notes.push("Saving commits to the edits branch only. Nothing runs on GitHub until you publish.");
+    if (waiting.length) notes.push(`Claude's changes to ${waitingNames(waiting)} wait for your review, so they aren't in this save.`);
     if (siteBlocking.length || results.some((result) => result.findings.some((finding) => finding.level === "block"))) {
       notes.unshift("Fix the items marked “Must fix” first: the site's own checks would fail on them.");
     }
@@ -1193,6 +1456,11 @@ export function createApp({ target, client, user, onSignedOut, suggest = null })
           entry.log = [];
         } else {
           if (entry.kind === "page") entry.originalModel = change.model;
+          // The saved steps go from the bottom of the stack: a review Claude
+          // started during the save counts only the steps from before it left.
+          if (entry.claude && entry.claude.undoDepth > 0) {
+            entry.claude.undoDepth = entry.undo.slice(0, entry.claude.undoDepth).filter((step) => !change.undo.has(step)).length;
+          }
           entry.undo = entry.undo.filter((step) => !change.undo.has(step)).map((step) => ({ ...step, log: unsavedLog(step.log, change.log) }));
           entry.log = unsavedLog(entry.log, change.log);
         }
@@ -1204,7 +1472,7 @@ export function createApp({ target, client, user, onSignedOut, suggest = null })
       if (entry && entry.kind === "page") preview.setChangedKeys(changedKeys(entry));
       // The box is reset to the text saved only if nothing was typed in it since.
       const saved = changes.find((change) => change.entry === entry);
-      if (entry && entry.kind === "markdown" && saved && $("markdown-editor").value === saved.working) $("markdown-editor").value = entry.working;
+      if (entry && entry.kind !== "page" && saved && $("markdown-editor").value === saved.working) showText(entry);
       renderFileList();
       renderPanel();
       renderTopbar();
@@ -1250,7 +1518,7 @@ export function createApp({ target, client, user, onSignedOut, suggest = null })
     preview.finishEditing();
     syncMarkdown();
     if (dirtyEntries().length) {
-      toast("Save your changes before publishing.", "warning");
+      toast(claudePending().length ? "Review Claude's changes and save them before publishing." : "Save your changes before publishing.", "warning");
       return;
     }
     publishDialogOpen = true;
@@ -1364,7 +1632,7 @@ export function createApp({ target, client, user, onSignedOut, suggest = null })
     const dialog = $("publish-dialog");
     const state = flow.state;
     const pr = state.pr;
-    const captured = state.changedPaths.some((path) => target.visualBaselinePages.includes(path));
+    const captured = state.changedPaths.some((path) => movesBaselines(target, path));
     const stepState = (done, active) => (done ? "done" : active ? "active" : "todo");
     const icons = { passed: "✓", failed: "✗", running: "…", waiting: "·" };
     const steps = [];
@@ -1571,21 +1839,28 @@ export function createApp({ target, client, user, onSignedOut, suggest = null })
   }
 
   function renderTopbar() {
-    const dirty = dirtyEntries();
-    const count = dirty.length + (typing && !dirty.some((entry) => entry.path === currentPath) ? 1 : 0);
+    // Save counts only what it would commit: not files waiting for review of Claude's changes.
+    const changed = dirtyEntries();
+    const waiting = changed.filter((entry) => entry.claude);
+    const dirty = changed.filter((entry) => !entry.claude);
+    const count = dirty.length + (typing && !changed.some((entry) => entry.path === currentPath) ? 1 : 0);
     const state = flow.state;
     const save = $("save-button");
     save.textContent = count ? `Save (${count})` : "Save";
-    save.disabled = !count || state.busy;
+    save.disabled = !count || state.busy || claudeBusy;
     const publish = $("publish-button");
-    publish.disabled = count > 0 || state.busy || (!state.pr && state.aheadBy === 0 && state.phase !== "published");
+    publish.disabled = count > 0 || waiting.length > 0 || state.busy || claudeBusy || (!state.pr && state.aheadBy === 0 && state.phase !== "published");
     const entry = current();
-    $("undo-button").disabled = !entry || !entry.undo.length;
-    $("discard-button").disabled = !entry || !isDirty(entry);
+    $("undo-button").disabled = !entry || !entry.undo.length || claudeBusy;
+    $("discard-button").disabled = !entry || !isDirty(entry) || claudeBusy;
 
     let status;
     if (state.busy) status = state.notice || "Working on GitHub…";
-    else if (count) status = `${count} ${count === 1 ? "file has" : "files have"} unsaved changes.`;
+    else if (claudeBusy) status = "Claude is working. Editing, Save and Publish wait until it finishes.";
+    else if (count) {
+      const review = waiting.length ? ` Claude's changes to ${waitingNames(waiting)} wait for your review.` : "";
+      status = `${count} ${count === 1 ? "file has" : "files have"} unsaved changes.${review}`;
+    } else if (waiting.length) status = `Claude's changes to ${waitingNames(waiting)} wait for your review in Ask Claude.`;
     else if (state.phase === "published") {
       status = state.deploy && state.deploy.status === "completed" ? `Published: ${new URL(target.assets).host} is up to date.` : state.notice;
     }
@@ -1631,6 +1906,193 @@ export function createApp({ target, client, user, onSignedOut, suggest = null })
     renderPanel();
   }
 
+  // ---- Ask Claude ------------------------------------------------------------------------
+  // The panel takes the selection panel's place while it is open; whether it
+  // is open is remembered for this tab only.
+
+  function wireClaude() {
+    const toggle = $("claude-button");
+    if (!claude) return;
+    claudePanel = createClaudePanel({
+      root: $("claude-panel"),
+      target,
+      workspace: claudeWorkspace,
+      getClient: claude.getClient,
+      store: claude.store,
+      storage: localStorage,
+      currentPath: () => currentPath,
+      takeQuote,
+      setBusy: setClaudeBusy,
+      // A save, publish or reload under way: Claude's changes would race it.
+      canStart: () => (flow.state.busy ? "GitHub is still working on a save, a publish or a reload: send when it has finished." : null),
+      onSignedOut: () => onSignedOut("You're signed out. Sign in again to carry on; unsaved edits and the conversation with Claude stay in this tab."),
+      confirm: (options) => confirmAction($("confirm-dialog"), options),
+      toast,
+      review: claudeReview,
+    });
+    renderClaudeReview();
+    claudePanel.onOpenChange((open) => {
+      $("panel").hidden = open;
+      toggle.setAttribute("aria-pressed", String(open));
+      try {
+        sessionStorage.setItem("siteEditor.claude.open", open ? "yes" : "no");
+      } catch {
+        // A convenience only.
+      }
+      preview.refreshToolbar();
+    });
+    toggle.hidden = false;
+    toggle.onclick = () => claudePanel.toggle();
+    let reopen = false;
+    try {
+      reopen = sessionStorage.getItem("siteEditor.claude.open") === "yes";
+    } catch {
+      reopen = false;
+    }
+    if (reopen) claudePanel.setOpen(true);
+  }
+
+  // While Claude works, the page, the file being edited and the selection
+  // panel can't be changed: Claude reads a file and changes it in two steps,
+  // and typing in between would be overwritten.
+  function setClaudeBusy(on) {
+    if (on) {
+      preview.finishEditing();
+      syncMarkdown();
+    }
+    claudeBusy = on;
+    $("stage-body").inert = on;
+    $("panel").inert = on;
+    $("app").dataset.claude = on ? "working" : "idle";
+    renderTopbar();
+    renderClaudeReview();
+  }
+
+  // ---- Reviewing Claude's changes ------------------------------------------------------
+  // Each file Claude changed waits, unsaved and left out of Save, until Tom
+  // accepts it (an ordinary unsaved change from then on, which Undo can take
+  // back) or rejects it (back to the file as it was before Claude's first
+  // change, Tom's unsaved edits included).
+
+  const claudeReview = h("section", { class: "claude-review", "aria-label": "Claude's changes", hidden: true });
+  const claudePending = () => [...entries.values()].filter((entry) => entry.claude && entry.status === "ready");
+  const waitingNames = (list) => (list.length > 3 ? `${list.length} files` : list.map((entry) => entry.label).join(", "));
+  const madeByClaude = (entry) => entry.log.some((item) => item.byClaude);
+
+  // What needs a second look before Accept.
+  function claudeFlags(entry) {
+    const flags = [];
+    if (entry.kind === "markdown") flags.push({ label: "private", note: "A private file: check nothing was added here that shouldn't be, and that nothing private went into a page." });
+    if (entry.isNew) {
+      flags.push({
+        label: entry.kind === "page" ? "new page" : "new file",
+        note: entry.kind === "page" ? `A new page: it must start with the site's front matter and be listed in ${PAGE_MANIFEST}.` : "A new file.",
+      });
+    } else if (entry.kind === "page" && entry.model && entry.originalModel) {
+      const codes = new Set(checkPage(entry.model, entry.originalModel, checkContext()).map((finding) => finding.code));
+      if (codes.has("outside-main")) flags.push({ label: "outside main", note: "Claude changed the page outside its main content: the header, the footer or <head>." });
+      if (codes.has("locked-changed")) flags.push({ label: "locked part", note: "Claude changed a locked part: a heading, a quote or a fixed label." });
+    }
+    return flags;
+  }
+
+  function renderClaudeReview() {
+    const pending = claudePending();
+    claudeReview.hidden = !pending.length;
+    if (!pending.length) {
+      claudeReview.replaceChildren();
+      return;
+    }
+    claudeReview.replaceChildren(
+      h("h3", {}, `Claude's changes (${pending.length} ${pending.length === 1 ? "file" : "files"})`),
+      h(
+        "ul",
+        { class: "claude-review-list" },
+        pending.map((entry) => {
+          const flags = claudeFlags(entry);
+          return h(
+            "li",
+            { class: "claude-review-file" },
+            h("span", { class: "claude-review-name", title: entry.path }, entry.label),
+            flags.map((flag) => h("span", { class: "file-badge file-badge--claude-flag", title: flag.note }, flag.label)),
+            h(
+              "span",
+              { class: "claude-review-actions" },
+              button("Review", () => reviewClaudeChange(entry.path), { small: true, kind: flags.length ? "primary" : "" }),
+              // A flagged file is accepted from its review, after a look at it.
+              flags.length ? null : button("Accept", () => acceptClaudeChange(entry), { small: true, disabled: claudeBusy }),
+              flags.length ? null : button("Reject", () => rejectClaudeChange(entry), { small: true, disabled: claudeBusy }),
+            ),
+          );
+        }),
+      ),
+    );
+  }
+
+  async function reviewClaudeChange(path) {
+    preview.finishEditing();
+    syncMarkdown();
+    const entry = entries.get(path);
+    if (!entry || !entry.claude) return;
+    const flags = claudeFlags(entry);
+    const before = entry.claude.working;
+    const counts = countLineChanges(before, entry.working);
+    const claudeLog = entry.log.filter((item) => item.byClaude);
+    // Typing (or an Undo) since Claude's last change shows in the lines below
+    // as Claude's, and Reject takes it back with them.
+    const changedSince = Boolean(entry.claude.mixed) || (typeof entry.claude.text === "string" && entry.working !== entry.claude.text);
+    const choice = await openDialog($("review-dialog"), {
+      title: `Claude's change to ${entry.label}`,
+      body: h(
+        "div",
+        { class: "save-body" },
+        flags.map((flag) => h("p", { class: "notice notice--warning" }, flag.note)),
+        changedSince
+          ? h("p", { class: "notice notice--warning" }, "This file has also changed since Claude first changed it, by your typing or an Undo. The lines below include that, and Reject takes it back too: Undo brings it back.")
+          : null,
+        h("p", { class: "small" }, `${entry.path} · +${counts.added} −${counts.removed} lines${claudeLog.length > 1 ? ` · ${claudeLog.length} changes by Claude` : ""}`),
+        entry.claude.created ? null : h("p", { class: "small" }, "Against the file as it was before Claude's first change, your unsaved edits included."),
+        hunksView(before, entry.working),
+      ),
+      actions: [
+        { label: "Close", value: null },
+        { label: entry.claude.created ? "Reject (remove the file)" : "Reject", value: "reject", kind: "danger", disabled: claudeBusy },
+        { label: "Accept", value: "accept", kind: "primary", disabled: claudeBusy },
+      ],
+    });
+    if (choice === "accept") acceptClaudeChange(entry);
+    else if (choice === "reject") await rejectClaudeChange(entry);
+  }
+
+  function acceptClaudeChange(entry) {
+    if (!entry.claude || claudeBusy) return;
+    entry.claude = null;
+    afterChange(entry);
+  }
+
+  // Undo brings the rejected change back, as an ordinary unsaved change.
+  async function rejectClaudeChange(entry) {
+    if (!entry.claude || claudeBusy) return;
+    preview.finishEditing();
+    syncMarkdown();
+    const snapshot = entry.claude;
+    entry.claude = null;
+    if (snapshot.created) {
+      await dropNewFile(entry);
+      return;
+    }
+    pushUndo(entry);
+    entry.working = snapshot.working;
+    entry.log = snapshot.log.map((item) => ({ ...item }));
+    generation += 1;
+    if (entry.kind === "page") entry.model = buildModel(entry, entry.working);
+    if (entry === current()) {
+      if (entry.kind === "page") await preview.render(entry.model);
+      else showText(entry);
+    }
+    afterChange(entry);
+  }
+
   // ---- Collapsing the bars -----------------------------------------------------------
   // On a phone the top bars, and wherever the panel sits under the page the
   // panel, fold away to give the page the room. Remembered for this tab only.
@@ -1663,12 +2125,22 @@ export function createApp({ target, client, user, onSignedOut, suggest = null })
   }
 
   function renderFileList() {
-    const lists = { page: $("page-list"), record: $("record-list"), blog: $("blog-source-list"), gone: $("gone-list") };
+    const lists = { page: $("page-list"), record: $("record-list"), blog: $("blog-source-list"), other: $("other-list"), gone: $("gone-list") };
     for (const list of Object.values(lists)) list.replaceChildren();
     for (const entry of entries.values()) {
-      const list = entry.status === "gone" ? lists.gone : entry.kind === "page" ? lists.page : entry.path === target.markdown.record ? lists.record : lists.blog;
+      const list =
+        entry.status === "gone"
+          ? lists.gone
+          : entry.kind === "page"
+            ? lists.page
+            : entry.kind === "text"
+              ? lists.other
+              : entry.path === target.markdown.record
+                ? lists.record
+                : lists.blog;
       const badges = [];
-      if (isDirty(entry)) badges.push(h("span", { class: "file-badge file-badge--changed", title: "Unsaved changes" }, "edited"));
+      if (entry.claude) badges.push(h("span", { class: "file-badge file-badge--claude", title: "Claude's changes wait for your review in Ask Claude" }, "Claude"));
+      else if (isDirty(entry)) badges.push(h("span", { class: "file-badge file-badge--changed", title: "Unsaved changes" }, "edited"));
       if (entry.status === "gone") badges.push(h("span", { class: "file-badge file-badge--changed", title: "Unsaved edits kept aside" }, "kept"));
       if (entry.model && entry.model.readOnly) badges.push(h("span", { class: "file-badge file-badge--locked", title: entry.model.readOnly }, "read-only"));
       else if (entry.model && entry.model.drafts.length) badges.push(h("span", { class: "file-badge file-badge--drafts", title: `${entry.model.drafts.length} drafts` }, String(entry.model.drafts.length)));
@@ -1696,6 +2168,8 @@ export function createApp({ target, client, user, onSignedOut, suggest = null })
     if (!lists.blog.children.length) lists.blog.append(h("li", { class: "small" }, "No blog sources yet."));
     lists.gone.hidden = !lists.gone.children.length;
     $("gone-heading").hidden = lists.gone.hidden;
+    lists.other.hidden = !lists.other.children.length;
+    $("other-heading").hidden = lists.other.hidden;
   }
 
   function renderStageBar() {
@@ -1724,9 +2198,9 @@ export function createApp({ target, client, user, onSignedOut, suggest = null })
       return;
     }
     if (!entry || entry.status !== "ready") return;
-    if (entry.kind === "markdown") {
+    if (entry.kind !== "page") {
       if (entry.stale) panel.append(staleNotice(entry));
-      panel.append(markdownPanel(entry));
+      panel.append(entry.kind === "markdown" ? markdownPanel(entry) : textPanel(entry));
       return;
     }
     const model = entry.model;
@@ -2060,6 +2534,15 @@ export function createApp({ target, client, user, onSignedOut, suggest = null })
     return section;
   }
 
+  // A file outside the pages and Markdown (CSS, JavaScript, the page
+  // manifest): listed once Ask Claude has changed it.
+  function textPanel(entry) {
+    const section = h("section", { class: "panel-section" }, h("h2", {}, entry.path));
+    section.append(h("p", {}, "Plain text, saved exactly as it is here. Check the preview of a page that uses it before saving."));
+    if (entry.isNew) section.append(h("p", { class: "notice" }, "New file: it's created on GitHub when you save."));
+    return section;
+  }
+
   function thisMonth() {
     const now = new Date();
     return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
@@ -2121,6 +2604,7 @@ export function createApp({ target, client, user, onSignedOut, suggest = null })
     $("draft-mode-button").textContent = draftMode ? "Drafts: on" : "Drafts: off";
     $("discard-button").onclick = () => discardPage();
     $("new-post-button").onclick = () => newPost();
+    wireClaude();
     $("sidebar-toggle").onclick = () => {
       const sidebar = $("sidebar");
       const open = sidebar.dataset.open !== "true";
@@ -2140,7 +2624,7 @@ export function createApp({ target, client, user, onSignedOut, suggest = null })
     const editor = $("markdown-editor");
     editor.oninput = () => {
       const entry = current();
-      if (!entry || entry.kind !== "markdown" || entry.status !== "ready") return;
+      if (!entry || entry.kind === "page" || entry.status !== "ready" || textShown !== entry.path) return;
       clearTimeout(markdownTimer);
       entry.working = editor.value;
       renderTopbar();
@@ -2212,7 +2696,10 @@ export function createApp({ target, client, user, onSignedOut, suggest = null })
     startSave,
     stop() {
       clearInterval(pollTimer);
+      if (claudePanel) claudePanel.stop();
     },
+    // Ask Claude's panel runs its tools against this.
+    claudeWorkspace,
     // Used by tests and the mock's panel.
     get current() {
       return current();

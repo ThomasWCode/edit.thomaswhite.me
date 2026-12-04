@@ -16,6 +16,8 @@ const shared = {
   baselineWorkflow: "update-visual-baselines.yml",
   // Pages captured by a visual baseline (docs/updating-tests-and-baselines.md in the site repo).
   visualBaselinePages: ["index.html", "programming.html", "gallery.html"],
+  // Shared files those pages load: a change to any can move their pixels.
+  visualBaselineFolders: ["CSS/", "JS/", "Fonts/", "Images/"],
   // The CV needs a PDF rebuild; the other three are redirects.
   lockedFiles: ["cv.html", "sport.html", "music&drama.html", "gravatar.html"],
   // The file list follows the site's navigation; "blog/" places every post

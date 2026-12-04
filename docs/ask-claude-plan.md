@@ -14,6 +14,17 @@ Planned on 4 December 2026 with Tom; being built in stages (see "Status"). When 
   - **The price table** is in `src/claude-params.js`, with the request builder, not in `src/config.js`.
   - **The proxy's refusals** have the API's own error shape, so the SDK turns them into its typed errors.
   - **The conversation loop** (stop reasons, Stop, the 40-turn limit, replaying a fallback's turn) moves from stage 2 to stage 3, beside the tools it runs; stage 2 ends at one request and its cost.
+- 4 December 2026: stages 3 to 5 built: the tools, the loop, the panel, quoting and the review (`how-it-works.md`, "Ask Claude"). A live two-turn request through the deployed Worker read the cache on its second turn and cost $0.0004. Where they depart from this plan:
+  - **Quotes carry the rendered text**, with the file and what was quoted ("a paragraph", "selected words", "lines 3–5"), not the element's key or its exact source: a key means nothing to Claude, and it finds the source with `search_site` and `view`.
+  - **Where the Quote buttons are:** "Quote" in the block toolbar, and "Quote selection" in the panel for the page's or a textarea's selection. There is no button beside the textarea or in the side panel's block part, which the Ask Claude panel replaces while it is open.
+  - **The snapshot is per file, not per request:** it is taken before Claude's first change to a file and kept until Accept or Reject, so Reject puts the file back as it was before Claude touched it, however many requests changed it since.
+  - **The review shows line hunks only**, not word runs: Claude's changes are to source, often markup, and a block's key can move when a block is added, so word runs per block could mislead.
+  - **A flagged file is accepted or rejected only from its review dialog;** an unflagged one also from the list.
+  - **A stopped answer isn't costed:** Anthropic charges up to the Stop, but its usage never arrives, and the cost line says so.
+  - **No six-day close yet:** it belongs with uploads (stage 6), as only a `file_id` can expire.
+  - **The conversation lives in IndexedDB**, not sessionStorage (too small once images are in it), and Sign out clears it.
+  - **The baseline trigger widens now, not at stage 7:** Claude can change `CSS/` and `JS/` from stage 3, so a change under `CSS/`, `JS/`, `Fonts/` or `Images/` refreshes the baselines at Publish. That means more of the baseline bot's commits on `edits` (the open item under "Risks").
+  - **Claude can't start while GitHub works on a save, a publish or a reload:** Send and Continue wait, so Claude's changes never race the files being committed.
 
 ## What Tom asked for
 
