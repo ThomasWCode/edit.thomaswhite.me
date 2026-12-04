@@ -35,6 +35,7 @@
           >
             Drafts: off
           </button>
+          <button type="button" class="button" id="claude-button" aria-pressed="false" aria-controls="claude-panel" hidden>Ask Claude</button>
           <button type="button" class="button" id="undo-button" disabled>Undo</button>
           <button type="button" class="button button--primary" id="save-button" disabled>Save</button>
           <button type="button" class="button" id="publish-button" disabled>Publish</button>
@@ -102,6 +103,7 @@
 
         <button type="button" class="panel-toggle" id="panel-toggle" aria-controls="panel" aria-expanded="true">▾ Hide panel</button>
         <aside class="panel" id="panel" aria-label="Selection"></aside>
+        <aside class="panel claude-panel" id="claude-panel" aria-label="Ask Claude" hidden></aside>
       </div>
     </div>
 

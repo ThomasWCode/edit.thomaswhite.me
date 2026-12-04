@@ -5,6 +5,7 @@
 
 import { AuthNetworkError, SignedOutError } from "./auth.js";
 import { changedLines, checkPage, checkSite, curlQuotes, isExternalRedirect, siteContext } from "./checks.js";
+import { createClaudePanel } from "./claude-panel.js";
 import { bodyText, commitMessageFor, describeFile, forAi, noteOf, summarise } from "./describe.js";
 import { confirmAction, openDialog, promptText } from "./dialogs.js";
 import {
@@ -87,7 +88,8 @@ export function describeError(error, target) {
 
 // `suggest(kind, changes)` asks for an AI suggestion (src/suggest.js); null
 // hides the "Suggest with AI" buttons.
-export function createApp({ target, client, user, onSignedOut, suggest = null }) {
+// `claude` is { getClient, store } for Ask Claude (editor.js), or null without it.
+export function createApp({ target, client, user, onSignedOut, suggest = null, claude = null }) {
   const store = createWorkingStore({ storage: sessionStorage, target });
   const entries = new Map();
   let currentPath = null;
@@ -104,6 +106,10 @@ export function createApp({ target, client, user, onSignedOut, suggest = null })
   let describingBranch = false;
   let publishOpenings = 0;
   let draftMode = readDraftMode();
+  // Ask Claude's panel (made in wireInterface), and whether Claude is working:
+  // editing, Save, Publish and Undo wait until it finishes.
+  let claudePanel = null;
+  let claudeBusy = false;
 
   const flow = createPublishFlow({
     client,
@@ -495,7 +501,7 @@ export function createApp({ target, client, user, onSignedOut, suggest = null })
   function undo() {
     preview.finishEditing();
     const entry = current();
-    if (!entry || !entry.undo.length) return;
+    if (!entry || !entry.undo.length || claudeBusy) return;
     const previous = entry.undo.pop();
     entry.working = previous.working;
     entry.log = previous.log;
@@ -751,11 +757,44 @@ export function createApp({ target, client, user, onSignedOut, suggest = null })
     return draft.key === blockKey ? "Done" : `Done: “${snippet(textOf(draft.node), 18)}”`;
   }
 
+  // A block, or the words selected in it, quoted in the next message to Claude.
+  function quoteBlock(key) {
+    const entry = current();
+    if (!entry || !entry.model || !claudePanel) return;
+    const words = preview.lastSelection();
+    if (words && words.key === key && words.text.trim()) {
+      claudePanel.addQuote({ path: entry.path, what: "selected words", text: words.text });
+      return;
+    }
+    const tag = entry.model.nodeOf.get(key)?.tagName ?? "";
+    const what = tag === "p" ? "a paragraph" : tag === "li" ? "a list item" : /^h[1-6]$/.test(tag) ? "a heading" : "a block";
+    claudePanel.addQuote({ path: entry.path, what, text: blockText(entry.model, key) });
+  }
+
+  // The words selected in the open file, for the panel's Quote selection.
+  function takeQuote() {
+    const entry = current();
+    if (!entry || entry.status !== "ready") return null;
+    if (entry.kind === "page") {
+      const words = preview.lastSelection();
+      return words && words.text.trim() ? { path: entry.path, what: "selected words", text: words.text } : null;
+    }
+    const editor = $("markdown-editor");
+    const { selectionStart: start, selectionEnd: end, value } = editor;
+    if (start === end || !value.slice(start, end).trim()) return null;
+    const first = value.slice(0, start).split("\n").length;
+    const last = first + value.slice(start, end).replace(/\n$/, "").split("\n").length - 1;
+    return { path: entry.path, what: first === last ? `line ${first}` : `lines ${first}–${last}`, text: value.slice(start, end) };
+  }
+
   function toolbarActions(key) {
     const entry = current();
-    if (!entry || !entry.model || entry.model.readOnly) return [];
+    if (!entry || !entry.model) return [];
+    // Quoting works on read-only pages and locked blocks too: Claude can read them.
+    const quote = claudePanel && claudePanel.isOpen ? [{ label: "Quote", title: "Quote this in your next message to Claude (the words selected in it, or the whole block)", run: () => quoteBlock(key) }] : [];
+    if (entry.model.readOnly) return quote;
     const block = entry.model.blockByKey.get(key);
-    if (!block || block.lock) return [];
+    if (!block || block.lock) return quote;
     const actions = [];
     // The editor's own draft this block is in (itself or around it).
     const around = draftAround(entry.model, block.node);
@@ -787,7 +826,7 @@ export function createApp({ target, client, user, onSignedOut, suggest = null })
       actions.push({ label: "+", title: `Add a ${what} after this`, run: () => runAddAfter(block.structuralKey) });
       actions.push({ label: "×", title: `Remove this ${what}`, kind: "danger", run: () => runRemove(block.structuralKey) });
     }
-    return actions;
+    return [...actions, ...quote];
   }
 
   // ---- Opening files -------------------------------------------------------------
@@ -996,6 +1035,10 @@ export function createApp({ target, client, user, onSignedOut, suggest = null })
     const dirty = dirtyEntries();
     renderTopbar();
     if (!dirty.length || flow.state.busy) return;
+    if (claudeBusy) {
+      toast("Claude is still working. Save when it has finished, or press Stop.", "warning");
+      return;
+    }
     setStatus("Checking the site before saving…");
     // The site-wide checks need every page and the record. A file that failed
     // to load for a passing reason (GitHub, the network) gets one retry, then
@@ -1689,15 +1732,16 @@ export function createApp({ target, client, user, onSignedOut, suggest = null })
     const state = flow.state;
     const save = $("save-button");
     save.textContent = count ? `Save (${count})` : "Save";
-    save.disabled = !count || state.busy;
+    save.disabled = !count || state.busy || claudeBusy;
     const publish = $("publish-button");
-    publish.disabled = count > 0 || state.busy || (!state.pr && state.aheadBy === 0 && state.phase !== "published");
+    publish.disabled = count > 0 || state.busy || claudeBusy || (!state.pr && state.aheadBy === 0 && state.phase !== "published");
     const entry = current();
-    $("undo-button").disabled = !entry || !entry.undo.length;
-    $("discard-button").disabled = !entry || !isDirty(entry);
+    $("undo-button").disabled = !entry || !entry.undo.length || claudeBusy;
+    $("discard-button").disabled = !entry || !isDirty(entry) || claudeBusy;
 
     let status;
     if (state.busy) status = state.notice || "Working on GitHub…";
+    else if (claudeBusy) status = "Claude is working. Editing, Save and Publish wait until it finishes.";
     else if (count) status = `${count} ${count === 1 ? "file has" : "files have"} unsaved changes.`;
     else if (state.phase === "published") {
       status = state.deploy && state.deploy.status === "completed" ? `Published: ${new URL(target.assets).host} is up to date.` : state.notice;
@@ -1742,6 +1786,63 @@ export function createApp({ target, client, user, onSignedOut, suggest = null })
     toggle.textContent = on ? "Drafts: on" : "Drafts: off";
     renderTopbar();
     renderPanel();
+  }
+
+  // ---- Ask Claude ------------------------------------------------------------------------
+  // The panel takes the selection panel's place while it is open; whether it
+  // is open is remembered for this tab only.
+
+  function wireClaude() {
+    const toggle = $("claude-button");
+    if (!claude) return;
+    claudePanel = createClaudePanel({
+      root: $("claude-panel"),
+      target,
+      workspace: claudeWorkspace,
+      getClient: claude.getClient,
+      store: claude.store,
+      storage: localStorage,
+      currentPath: () => currentPath,
+      takeQuote,
+      setBusy: setClaudeBusy,
+      onSignedOut: () => onSignedOut("You're signed out. Sign in again to carry on; unsaved edits and the conversation with Claude stay in this tab."),
+      confirm: (options) => confirmAction($("confirm-dialog"), options),
+      toast,
+    });
+    claudePanel.onOpenChange((open) => {
+      $("panel").hidden = open;
+      toggle.setAttribute("aria-pressed", String(open));
+      try {
+        sessionStorage.setItem("siteEditor.claude.open", open ? "yes" : "no");
+      } catch {
+        // A convenience only.
+      }
+      preview.refreshToolbar();
+    });
+    toggle.hidden = false;
+    toggle.onclick = () => claudePanel.toggle();
+    let reopen = false;
+    try {
+      reopen = sessionStorage.getItem("siteEditor.claude.open") === "yes";
+    } catch {
+      reopen = false;
+    }
+    if (reopen) claudePanel.setOpen(true);
+  }
+
+  // While Claude works, the page, the file being edited and the selection
+  // panel can't be changed: Claude reads a file and changes it in two steps,
+  // and typing in between would be overwritten.
+  function setClaudeBusy(on) {
+    if (on) {
+      preview.finishEditing();
+      syncMarkdown();
+    }
+    claudeBusy = on;
+    $("stage-body").inert = on;
+    $("panel").inert = on;
+    $("app").dataset.claude = on ? "working" : "idle";
+    renderTopbar();
   }
 
   // ---- Collapsing the bars -----------------------------------------------------------
@@ -2254,6 +2355,7 @@ export function createApp({ target, client, user, onSignedOut, suggest = null })
     $("draft-mode-button").textContent = draftMode ? "Drafts: on" : "Drafts: off";
     $("discard-button").onclick = () => discardPage();
     $("new-post-button").onclick = () => newPost();
+    wireClaude();
     $("sidebar-toggle").onclick = () => {
       const sidebar = $("sidebar");
       const open = sidebar.dataset.open !== "true";

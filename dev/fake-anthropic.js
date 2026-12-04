@@ -69,8 +69,9 @@ export function sseFor(message, { id = "msg_fake", model = "claude-opus-5-5" } =
 // A fetch that answers POST …/v1/messages from `turns`, in order, and records
 // each request's parsed body and headers in `requests`. Files are answered
 // with made-up ids. `delayMs` spaces the events, so a test can press Stop
-// mid-stream.
-export function createFakeAnthropic({ turns = [], delayMs = 0 } = {}) {
+// mid-stream. Once the turns run out, `otherwise` (a function of the request
+// body, if given) answers; script(turns) adds turns to the queue.
+export function createFakeAnthropic({ turns = [], delayMs = 0, otherwise = null } = {}) {
   const queue = [...turns];
   const requests = [];
   let files = 0;
@@ -90,7 +91,7 @@ export function createFakeAnthropic({ turns = [], delayMs = 0 } = {}) {
     if (method !== "POST" || !url.pathname.endsWith("/v1/messages")) return json(404, { type: "error", error: { type: "not_found_error", message: "Not found" } });
     const body = JSON.parse(typeof init.body === "string" ? init.body : await new Response(init.body).text());
     requests.push({ path: url.pathname, method, headers, body });
-    let turn = queue.shift();
+    let turn = queue.length ? queue.shift() : otherwise;
     if (typeof turn === "function") turn = turn(body);
     if (!turn) return json(500, { type: "error", error: { type: "api_error", message: "fake-anthropic: no turn scripted" } });
     if (turn.error) {
@@ -110,7 +111,7 @@ export function createFakeAnthropic({ turns = [], delayMs = 0 } = {}) {
     });
     return new Response(stream, { status: 200, headers: { "Content-Type": "text/event-stream", "request-id": `req_fake${requests.length}` } });
   };
-  return { fetch, requests, remaining: () => queue.length };
+  return { fetch, requests, remaining: () => queue.length, script: (more) => queue.push(...more) };
 }
 
 function json(status, value, headers = {}) {

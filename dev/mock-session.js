@@ -4,8 +4,46 @@
 // fixtures. A small panel moves the fake's state for trying the awkward cases.
 
 import { SignedOutError } from "../src/auth.js";
+import { createClaudeClient } from "../src/claude-client.js";
 import { button, h } from "../src/dom.js";
+import { createFakeAnthropic } from "./fake-anthropic.js";
 import { createFakeGitHub } from "./fake-github.js";
+
+// A stand-in for Claude, so Ask Claude can be tried without a model or cost:
+// it reads the open file, adds "(mock)" to a page's <title>, then says what it
+// did. Tests script their own turns first (siteEditorMock.anthropic.script).
+function mockClaude(body) {
+  const last = body.messages.at(-1);
+  const blocks = Array.isArray(last.content) ? last.content : [{ type: "text", text: last.content }];
+  const usage = { input_tokens: 1200, output_tokens: 80, cache_read_input_tokens: body.messages.length > 1 ? 3000 : 0 };
+  const toolUse = (input) => ({ type: "tool_use", id: `toolu_mock${body.messages.length}`, name: "str_replace_based_edit_tool", input });
+  const result = blocks.find((block) => block.type === "tool_result");
+  if (!result) {
+    const text = blocks.filter((block) => block.type === "text").map((block) => block.text).join("\n");
+    const open = /\(Tom has (.+?) open in the editor\.\)/.exec(text)?.[1];
+    return {
+      usage,
+      stop_reason: "tool_use",
+      content: [
+        { type: "thinking", thinking: "This is the mock: no model and no cost. It reads the open file, then changes a page's title." },
+        { type: "text", text: open ? `I'll read ${open} first.` : "I'll look at the file list first." },
+        toolUse({ command: "view", path: open || "/" }),
+      ],
+    };
+  }
+  const call = body.messages.at(-2).content.find((block) => block.type === "tool_use" && block.id === result.tool_use_id);
+  const content = typeof result.content === "string" ? result.content : "";
+  const title = /<title>([^<\n]*)<\/title>/.exec(content);
+  if (call?.input.command === "view" && !result.is_error && title && !title[1].endsWith("(mock)")) {
+    return {
+      usage,
+      stop_reason: "tool_use",
+      content: [toolUse({ command: "str_replace", path: call.input.path, old_str: title[0], new_str: `<title>${title[1]} (mock)</title>` })],
+    };
+  }
+  const did = result.is_error ? `The tool refused: ${content}` : call?.input.command === "str_replace" ? `I added “(mock)” to the title of ${call.input.path}.` : "I only read it.";
+  return { usage, content: [{ type: "text", text: `(mock) ${did} There is no model behind this mock.` }] };
+}
 
 async function fetchText(path) {
   const response = await fetch(path, { cache: "no-store" });
@@ -107,5 +145,9 @@ export async function createMockSession({ target }) {
     };
   }
 
-  return { auth, fetch: (input, init) => fake.fetch(input, init), fake, mountPanel, suggest };
+  // Ask Claude against the stand-in above, through the real SDK client.
+  const anthropic = createFakeAnthropic({ delayMs: 40, otherwise: mockClaude });
+  const claudeClient = () => createClaudeClient({ workerUrl: "https://claude.mock.invalid", fetch: anthropic.fetch, getAccessToken: (options) => auth.getAccessToken(options) });
+
+  return { auth, fetch: (input, init) => fake.fetch(input, init), fake, mountPanel, suggest, anthropic, claudeClient };
 }
