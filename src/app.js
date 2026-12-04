@@ -1034,15 +1034,27 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
     return { mediaType: shown.mediaType, data: bytesToBase64(bytes), bytes: bytes.length, width: shown.width, height: shown.height, scaled: shown.scaled };
   }
 
-  // ---- Binary working files (place_upload) ----------------------------------------
+  // ---- Binary working files (place_upload, prepare_media) ------------------------
   //
   // Always new files, their bytes in the file store until Save, Reject or
-  // Discard; a blob: URL per file shows them in the stage and the preview.
+  // Discard; a blob: URL per file shows them in the stage and the preview. A
+  // file already on GitHub as a blob (binary.sha: one Prepare media made, or
+  // a placed file sent to it) is saved by that SHA, and its bytes are read
+  // from GitHub when the tab doesn't keep them.
 
   const binaryUrls = new Map();
+  const fetchedBinaries = new Map();
 
   async function binaryOf(entry) {
-    return files ? files.working.get(entry.path) : null;
+    const kept = files ? await files.working.get(entry.path) : null;
+    const sha = entry.binary?.sha;
+    if (kept || !sha) return kept;
+    if (!fetchedBinaries.has(sha)) {
+      const { data } = await client.getBlobBase64(sha);
+      const bytes = Uint8Array.from(atob(data), (character) => character.charCodeAt(0));
+      fetchedBinaries.set(sha, { blob: new Blob([bytes], { type: entry.binary.mediaType }) });
+    }
+    return fetchedBinaries.get(sha);
   }
 
   // A saved file keeps its blob: URL for the tab: the preview loads the site
@@ -1052,6 +1064,7 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
     if (url && !keepUrl) {
       URL.revokeObjectURL(url);
       binaryUrls.delete(path);
+      fetchedBinaries.delete(entries.get(path)?.binary?.sha);
     }
     files?.working.remove(path);
   }
@@ -1122,6 +1135,31 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
     if (shown && shown.kind === "page" && shown.status === "ready") await preview.render(shown.model);
     afterChange(entry);
     if (!kept) toast(`${path} is kept for this tab only: the browser's storage refused it, so a reload loses it.`, "warning");
+  }
+
+  // prepare_media: a file the site's workflow made, already on GitHub as the
+  // blob `sha`, as a new binary working file waiting for review. The same
+  // bytes already there (on GitHub, or from an earlier request) are left as
+  // they are: "unchanged". Different bytes are never put over a file.
+  async function placeMade(path, { sha, mediaType, size, width = null, height = null }) {
+    const existing = entries.get(path);
+    if (existing && existing.status === "gone") throw new Error(`${path} has unsaved edits kept aside under “No longer on GitHub”: ask Tom to discard them first.`);
+    if (existing) {
+      if (existing.kind === "binary" && existing.binary.sha === sha) return "unchanged";
+      throw new Error(`${path} already has unsaved changes with other bytes: ask Tom to reject or discard them first.`);
+    }
+    const onGitHub = flow.state.files.get(path);
+    if (onGitHub === sha) return "unchanged";
+    if (onGitHub) throw new Error(`${path} is already on GitHub with other bytes, and the editor won't replace it: Tom can delete it first if it should be made again.`);
+    const entry = makeEntry(path, "binary", null);
+    Object.assign(entry, { isNew: true, status: "ready", original: "", working: "", binary: { mediaType, size, width, height, location: false, sha } });
+    entry.claude = { working: "", log: [], created: true, undoDepth: 0 };
+    entries.set(path, entry);
+    await binaryUrl(entry);
+    pushUndo(entry);
+    recordAction(entry, "Made by Prepare media", { reshaped: true, byClaude: true });
+    afterChange(entry);
+    return "placed";
   }
 
   // A change by Claude: the file's text before Claude's first change waits in
@@ -1589,6 +1627,10 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
       for (const { entry, path, text, loadedSha } of changes) {
         if (entry.kind !== "binary") {
           sent.push({ path, text, loadedSha });
+          continue;
+        }
+        if (entry.binary.sha) {
+          sent.push({ path, sha: entry.binary.sha, loadedSha });
           continue;
         }
         const kept = await binaryOf(entry);

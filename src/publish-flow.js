@@ -332,9 +332,10 @@ export function createPublishFlow({ client, target, sleep = (ms) => new Promise(
     });
   }
 
-  // Commits `changes` ([{ path, text, loadedSha }], or { path, bytes,
-  // loadedSha } for a binary file, sent as a blob first; loadedSha is null for
-  // a new file) as one commit on `edits`. Returns { sha, files } where files maps
+  // Commits `changes` ([{ path, text, loadedSha }], { path, bytes, loadedSha }
+  // for a binary file, sent as a blob first, or { path, sha, loadedSha } for a
+  // blob already on GitHub, such as a file Prepare media made; loadedSha is
+  // null for a new file) as one commit on `edits`. Returns { sha, files } where files maps
   // each saved path to its new blob SHA.
   //
   // A file whose blob on the current head already equals the text being saved
@@ -349,7 +350,7 @@ export function createPublishFlow({ client, target, sleep = (ms) => new Promise(
     return exclusive(async () => {
       set({ phase: "saving", notice: "" });
       const newShas = new Map();
-      for (const change of changes) newShas.set(change.path, await gitBlobSha(change.bytes ?? change.text));
+      for (const change of changes) newShas.set(change.path, change.sha ?? (await gitBlobSha(change.bytes ?? change.text)));
       // A binary file's blob, made once and kept across the retries below.
       const blobs = new Map();
       let sha;
@@ -409,7 +410,7 @@ export function createPublishFlow({ client, target, sleep = (ms) => new Promise(
           ({ sha } = await client.commitFiles({
             branch: target.branch,
             parentSha: parent,
-            files: pending.map(({ path, text, bytes }) => (bytes ? { path, sha: blobs.get(path) } : { path, content: text })),
+            files: pending.map(({ path, text, bytes, sha: blob }) => (blob ? { path, sha: blob } : bytes ? { path, sha: blobs.get(path) } : { path, content: text })),
             message,
           }));
           committed = true;
