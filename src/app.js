@@ -535,7 +535,7 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
       entry.model = buildModel(entry, entry.working);
       preview.render(entry.model);
     } else {
-      $("markdown-editor").value = entry.working;
+      showText(entry);
     }
     afterChange(entry);
   }
@@ -572,7 +572,7 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
     entry.log = [];
     generation += 1;
     if (entry.kind === "page") await preview.render(entry.model);
-    else $("markdown-editor").value = entry.working;
+    else showText(entry);
     afterChange(entry);
   }
 
@@ -872,6 +872,8 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
     preview.finishEditing();
     syncMarkdown();
     currentPath = path;
+    // The box still holds the last file until this one is shown in it.
+    textShown = null;
     selection = null;
     preview.clearSelection();
     try {
@@ -918,7 +920,7 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
       $("frame-wrap").hidden = true;
       const editor = $("markdown-editor");
       editor.hidden = false;
-      editor.value = entry.working;
+      showText(entry);
       editor.readOnly = false;
     }
     renderPanel();
@@ -928,10 +930,19 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
   // The Markdown box into its file, and into sessionStorage at once: typing
   // otherwise reaches it only after a pause (the box's input handler).
   let markdownTimer = null;
+  // The path whose working copy the text box holds. open() changes the
+  // current file before the new one has loaded and been put in the box, so
+  // the box is synced back only into the file it shows.
+  let textShown = null;
+  function showText(entry) {
+    $("markdown-editor").value = entry.working;
+    textShown = entry.path;
+  }
+
   // The text box (Markdown and other text files) into its file.
   function syncMarkdown() {
     const entry = current();
-    if (!entry || entry.kind === "page" || entry.status !== "ready") return;
+    if (!entry || entry.kind === "page" || entry.status !== "ready" || textShown !== entry.path) return;
     const value = $("markdown-editor").value;
     if (value !== entry.working) {
       pushUndo(entry);
@@ -1013,7 +1024,7 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
     recordAction(entry, "Changed by Claude", { reshaped: true, byClaude: true });
     if (entry === current()) {
       if (entry.kind === "page") await preview.render(entry.model);
-      else $("markdown-editor").value = entry.working;
+      else showText(entry);
     }
     afterChange(entry);
   }
@@ -1080,9 +1091,10 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
     preview.finishEditing();
     syncMarkdown();
     typing = false;
-    // Files whose Claude changes wait for review stay out of the save.
-    const waiting = dirtyEntries().filter((entry) => entry.claude);
-    const dirty = dirtyEntries().filter((entry) => !entry.claude);
+    // Files whose Claude changes wait for review stay out of the save. Read
+    // again once the files have loaded: Claude may have started meanwhile.
+    let waiting = dirtyEntries().filter((entry) => entry.claude);
+    let dirty = dirtyEntries().filter((entry) => !entry.claude);
     renderTopbar();
     if (claudeBusy && (dirty.length || waiting.length)) {
       toast("Claude is still working. Save when it has finished, or press Stop.", "warning");
@@ -1112,6 +1124,18 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
     const unavailable = [...entries.values()].filter(transient);
     if (unavailable.length) {
       toast(`Couldn't load ${unavailable.map((entry) => entry.label).join(", ")} from GitHub, so the site-wide checks can't run. Try Save again in a moment.`, "error");
+      renderTopbar();
+      return;
+    }
+    if (claudeBusy) {
+      toast("Claude started working while the site loaded. Save when it has finished, or press Stop.", "warning");
+      renderTopbar();
+      return;
+    }
+    waiting = dirtyEntries().filter((entry) => entry.claude);
+    dirty = dirtyEntries().filter((entry) => !entry.claude);
+    if (!dirty.length) {
+      if (waiting.length) toast(`Claude's changes to ${waitingNames(waiting)} wait for your review: accept them in Ask Claude to save them.`, "warning");
       renderTopbar();
       return;
     }
@@ -1165,7 +1189,11 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
         { label: `Save ${dirty.length} ${dirty.length === 1 ? "file" : "files"}`, value: "save", kind: "primary", disabled: blocking.length > 0 },
       ],
     });
-    if (choice === "save") await doSave(dirty, message.read());
+    // Never commit a change still waiting for review, whenever Claude made it.
+    if (choice === "save" && (claudeBusy || dirty.some((entry) => entry.claude))) {
+      toast("Claude changed a file while the Save dialog was open: review its change, then Save again.", "warning");
+      renderTopbar();
+    } else if (choice === "save") await doSave(dirty, message.read());
     else if (choice && typeof choice === "object") await choice.run();
   }
 
@@ -1415,7 +1443,7 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
       if (entry && entry.kind === "page") preview.setChangedKeys(changedKeys(entry));
       // The box is reset to the text saved only if nothing was typed in it since.
       const saved = changes.find((change) => change.entry === entry);
-      if (entry && entry.kind !== "page" && saved && $("markdown-editor").value === saved.working) $("markdown-editor").value = entry.working;
+      if (entry && entry.kind !== "page" && saved && $("markdown-editor").value === saved.working) showText(entry);
       renderFileList();
       renderPanel();
       renderTopbar();
@@ -2023,7 +2051,7 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
     if (entry.kind === "page") entry.model = buildModel(entry, entry.working);
     if (entry === current()) {
       if (entry.kind === "page") await preview.render(entry.model);
-      else $("markdown-editor").value = entry.working;
+      else showText(entry);
     }
     afterChange(entry);
   }
@@ -2559,7 +2587,7 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
     const editor = $("markdown-editor");
     editor.oninput = () => {
       const entry = current();
-      if (!entry || entry.kind === "page" || entry.status !== "ready") return;
+      if (!entry || entry.kind === "page" || entry.status !== "ready" || textShown !== entry.path) return;
       clearTimeout(markdownTimer);
       entry.working = editor.value;
       renderTopbar();

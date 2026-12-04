@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { createFakeAnthropic } from "../../dev/fake-anthropic.js";
+import { gitBlobSha } from "../../src/github-client.js";
 import { createFake, frame, openEditor, readFixture, typeAtEnd } from "./support.mjs";
 
 const WORKER = "https://site-editor-auth.thomaswhite.workers.dev";
@@ -312,4 +313,105 @@ test("a block is quoted from its toolbar into the next message, and a refused to
     text: "Quoted from index.html (a paragraph):\n<quote>\nPick whatever sounds a bit interesting.\n</quote>",
   });
   await expect(page.locator("#save-button")).toHaveText("Save");
+});
+
+// A file's blob held back until `release()`, so a test can act while it loads.
+async function holdBlob(page, path) {
+  const sha = await gitBlobSha(readFixture(path));
+  let release;
+  const gate = new Promise((resolve) => (release = resolve));
+  await page.route(`https://api.github.com/repos/**/git/blobs/${sha}`, async (route) => {
+    await gate;
+    await route.fallback();
+  });
+  return release;
+}
+
+test("a Save waiting for the site to load leaves out a file Claude changed meanwhile, and says why", async ({ page }) => {
+  const fake = await createFake();
+  const anthropic = createFakeAnthropic({
+    turns: [
+      {
+        content: [{ type: "tool_use", id: "toolu_1", name: "str_replace_based_edit_tool", input: { command: "str_replace", path: "index.html", old_str: " Mine.</p>", new_str: " Mine, and Claude's.</p>" } }],
+        stop_reason: "tool_use",
+      },
+      { content: [{ type: "text", text: "Added to your line." }], stop_reason: "end_turn" },
+    ],
+  });
+  let release;
+  await openEditor(page, fake, {
+    beforeLoad: async (page) => {
+      await routeClaude(page, anthropic);
+      release = await holdBlob(page, "physics.html");
+    },
+  });
+  await page.locator("#claude-button").click();
+  await typeAtEnd(page, frame(page).locator("p", { hasText: "Pick whatever sounds a bit interesting." }), " Mine.");
+  await page.keyboard.press("Enter");
+  // Save waits for Physics; Claude changes Home before it has loaded.
+  await page.locator("#save-button").click();
+  await send(page, "Add to my line.");
+  await expect(page.locator(".claude-item--assistant .claude-text").last()).toHaveText("Added to your line.");
+  await expect(page.locator(".claude-review h3")).toHaveText("Claude's changes (1 file)");
+  release();
+
+  await expect(page.locator("#toast")).toContainText("Claude's changes to Home wait for your review: accept them in Ask Claude to save them.");
+  await expect(page.locator("#save-dialog")).toBeHidden();
+  expect(fake.requests.filter((request) => request.path === "/git/trees")).toHaveLength(0);
+});
+
+test("a file opened while Claude reads it is shown as it is, not overwritten by the text box", async ({ page }) => {
+  const fake = await createFake();
+  const record = readFixture("docs/record.md");
+  const anthropic = createFakeAnthropic({
+    turns: [
+      { content: [view("docs/record.md")], stop_reason: "tool_use" },
+      { content: [{ type: "text", text: "Read it." }], stop_reason: "end_turn" },
+    ],
+  });
+  let release;
+  await openEditor(page, fake, {
+    beforeLoad: async (page) => {
+      await routeClaude(page, anthropic);
+      release = await holdBlob(page, "docs/record.md");
+    },
+  });
+  await page.locator("#claude-button").click();
+  await send(page, "What's in my Record?");
+  // Claude waits on the Record; Tom opens it too, and both see it load.
+  await expect.poll(() => anthropic.requests.length).toBe(1);
+  await page.waitForTimeout(200);
+  await page.locator("#record-list .file-link").click();
+  release();
+
+  await expect(page.locator(".claude-item--assistant .claude-text").last()).toHaveText("Read it.");
+  await expect(page.locator("#markdown-editor")).toHaveValue(record);
+  await expect(page.locator("#record-list .file-badge")).toHaveCount(0);
+  const result = anthropic.requests[1].body.messages.at(-1).content[0];
+  expect(result).toMatchObject({ type: "tool_result", tool_use_id: "toolu_1" });
+  expect(result.content).toContain(record.split("\n")[0]);
+});
+
+test("signed out mid-request, the conversation is kept up to the last tool result", async ({ page }) => {
+  const fake = await createFake();
+  const signedOut = { error: { status: 401, type: "authentication_error", message: "Sign in again." } };
+  // Twice: the editor refreshes the token once and tries again.
+  const anthropic = createFakeAnthropic({ turns: [{ content: [view("index.html")], stop_reason: "tool_use" }, signedOut, signedOut] });
+  await openEditor(page, fake, { beforeLoad: (page) => routeClaude(page, anthropic) });
+  await page.locator("#claude-button").click();
+  await send(page, "Read the home page.");
+  await expect(page.locator("#signin-view")).toBeVisible();
+
+  const messages = await page.evaluate(
+    () =>
+      new Promise((resolve) => {
+        const request = globalThis.indexedDB.open("siteEditor.claude", 1);
+        request.onsuccess = () => {
+          const all = request.result.transaction("conversations").objectStore("conversations").getAll();
+          all.onsuccess = () => resolve(all.result[0].messages);
+        };
+      }),
+  );
+  expect(messages.map((message) => message.role)).toEqual(["user", "assistant", "user"]);
+  expect(messages[2].content[0]).toMatchObject({ type: "tool_result", tool_use_id: "toolu_1" });
 });

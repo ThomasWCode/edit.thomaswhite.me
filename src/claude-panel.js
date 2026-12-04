@@ -360,6 +360,8 @@ export function createClaudePanel({ root, target, workspace, getClient, store, s
       if (result.stopped === "error") {
         if (isSignedOut(result.error)) {
           note("You're signed out, so Claude couldn't carry on. Sign in again, then send your message again.", "error");
+          // Kept first: signing out stops the panel, and nothing is kept after.
+          await persist();
           onSignedOut();
         } else note(`Claude couldn't answer: ${errorText(result.error)}`, "error");
       } else if (STOP_NOTES[result.stopped]) note(STOP_NOTES[result.stopped], result.stopped === "stopped" ? "info" : "warning");
