@@ -17,6 +17,7 @@ Everything the owner does outside the code, in order, with what has been done. H
 | Live checks 1 to 4 | The editor, with Tom signed in (26 September) | Signed in and authorised the App. "see" → "watch" on Physics & Ideas and Programming, saved as two one-line commits (no workflow ran), published as ThomasWCode/ThomasWCode.github.io-revised#34. The baseline workflow regenerated the Programming screenshot first, and one CI run went green. Merged with a merge commit, `edits` deleted, live on new.thomaswhite.me. |
 | Live check 8 | The editor, in Tom's session (26 September) | **Suggest with AI** answered from Groq end to end; the test edit was undone, so nothing was saved or pushed. |
 | Claude key, and Suggest with AI on Claude | `CLAUDE_HOMEPAGE_API_KEY` user environment variable, piped to `wrangler secret put` (session, 4 December) | Health check says "AI suggestions: on (claude-sonnet-5-5)"; one real suggestion through the deployed Worker answered in 2.4 seconds. `GROQ_API_KEY` deleted from the Worker the same day, with Tom's go-ahead. |
+| Ask Claude live checks | The editor, in Tom's session (4 December) | An image placed and sent through Prepare media (29 seconds on GitHub; its copies reviewed, then rejected), a phone video's GPS flagged in review and rejected, and a paste from Word and Excel taken as text. Nothing was saved. Results and the fixes they led to: [`ask-claude-plan.md`](ask-claude-plan.md), "Status". |
 
 ### The GitHub App's settings
 
