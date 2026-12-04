@@ -13,7 +13,8 @@ updates:
     cooldown:
       default-days: 7
     groups:
-      # parse5, entities and esbuild build vendor/parse5.js. Their pull request
+      # parse5, entities and esbuild build vendor/parse5.js (esbuild also
+      # vendor/anthropic-sdk.js). Their pull request
       # fails tests/unit/vendor.test.mjs until `npm run vendor` is run on its
       # branch and the rebuilt file committed.
       vendored-parser:
@@ -27,6 +28,12 @@ updates:
       wrangler:
         patterns:
           - wrangler
+      # The Anthropic SDK builds vendor/anthropic-sdk.js (Ask Claude) and goes
+      # into the Worker. Its pull request fails tests/unit/vendor.test.mjs until
+      # `npm run vendor` is run on its branch and the rebuilt file committed.
+      anthropic-sdk:
+        patterns:
+          - "@anthropic-ai/sdk"
       dev-tools:
         patterns:
           - "*"
@@ -35,6 +42,7 @@ updates:
           - entities
           - esbuild
           - wrangler
+          - "@anthropic-ai/sdk"
   - package-ecosystem: github-actions
     directory: /
     schedule:
