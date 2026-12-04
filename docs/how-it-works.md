@@ -7,7 +7,7 @@ What was built, in enough detail to change it safely. The approved plan is [`pla
 | Piece | Where | What it does |
 | --- | --- | --- |
 | Editor site | this repository, published by GitHub Pages at `https://edit.thomaswhite.me` | Static page: `index.html`, `editor.css`, `frame.css`, ES modules in `src/`, the vendored parser and Anthropic SDK in `vendor/`. No framework, no build step, no runtime CDN. |
-| Sign-in Worker | `worker/index.mjs`, deployed as `site-editor-auth` to `https://site-editor-auth.thomaswhite.workers.dev` | Holds the GitHub App's client secret and does the OAuth handshake; holds the Claude key (`CLAUDE_HOMEPAGE_API_KEY`) answers the AI suggestions (`/describe`) and passes Ask Claude's requests on to Anthropic (`/claude/v1/…`). Stores nothing. |
+| Sign-in Worker | `worker/index.mjs`, deployed as `site-editor-auth` to `https://site-editor-auth.thomaswhite.workers.dev` | Holds the GitHub App's client secret and does the OAuth handshake; holds the Claude key (`CLAUDE_HOMEPAGE_API_KEY`), answers the AI suggestions (`/describe`) and passes Ask Claude's requests on to Anthropic (`/claude/v1/…`). Stores nothing. |
 | GitHub App | "Homepage Site Editor" (App ID 5079588, client ID `Iv23lixP9BDtnDivY3vr`), owned by ThomasWCode | Installed on the target repository only. Its user tokens can do what Tom can do, and only in installed repositories. |
 | Target repository | `src/config.js`, `active` | `ThomasWCode/ThomasWCode.github.io-revised` (published at `new.thomaswhite.me`) until the content-strategy merge, then `ThomasWCode/ThomasWCode.github.io` (see "Switching targets"). |
 
@@ -213,14 +213,16 @@ Markdown gets changed lines, paired the same way; a change to blank lines alone 
 Being built in stages ([`ask-claude-plan.md`](ask-claude-plan.md), "Status"); there is no panel yet. What exists:
 
 - **The proxy:** the Worker's `POST /claude/v1/messages`, `POST /claude/v1/files` and `DELETE /claude/v1/files/<id>` pass requests on to the same Anthropic paths. In this order, it refuses:
-  - no key: 503 `not_configured`;
+  - no key: 503 `not_configured`, not retried;
   - no `X-GitHub-Token` header: 401;
   - a POST without a numeric `Content-Length`: 411; over 32 MB: 413;
   - a beta header other than `server-side-fallback-2026-07-01`: 400;
-  - a token GitHub won't confirm: 502; one that isn't Tom's: 403.
+  - a token GitHub rejects: 401 `authentication_error`, not retried (the client refreshes the token and tries once more); GitHub unreachable: 502; a token that isn't Tom's: 403.
+
+  If Anthropic refuses the key, that is a 502, not retried, so a 401 always means the sign-in.
 
   Its refusals have the API's own error shape (`{type: "error", error: {type, message}}`), so the SDK reads them as typed errors. Anthropic gets only an allowlist of headers: the real key, the client's dated `anthropic-version` (`2026-10-21` when it is missing or malformed), and the content type, accept, length and beta headers. A key sent by the browser is never forwarded. The body is streamed both ways without being parsed, so the Free plan's 10 ms of CPU holds even for a 32 MB upload. The response comes back with its content type, `request-id`, `retry-after`, `retry-after-ms` and `x-should-retry`, which CORS exposes to the page. Only the exact editor origins get CORS, and each route's preflight allows its one method.
-- **The client** (`claude-client.js`): the official SDK, loaded only when first needed. It is vendored as one minified ES module, `vendor/anthropic-sdk.js`, built from `@anthropic-ai/sdk` 1.14.0 by `scripts/bundle-anthropic.mjs`; the licences of everything bundled are in `vendor/anthropic-sdk.LICENSE`. It is pointed at the Worker's `/claude` with a placeholder key. Its `fetch` sends only `content-type`, `accept`, `anthropic-beta`, `anthropic-version` and `X-GitHub-Token`, and the token is read again for every request, so a long conversation outlives a token refresh. The SDK's own headers (its `x-stainless-*` telemetry, the placeholder `Authorization`) never leave the browser, and an SDK upgrade that adds a header can't break the preflight. The SDK retries twice on rate limits, server errors and dropped connections, and honours `retry-after`.
+- **The client** (`claude-client.js`): the official SDK, loaded only when first needed. It is vendored as one minified ES module, `vendor/anthropic-sdk.js`, built from `@anthropic-ai/sdk` 1.14.0 by `scripts/bundle-anthropic.mjs`; the licences of everything bundled are in `vendor/anthropic-sdk.LICENSE`. It is pointed at the Worker's `/claude` with a placeholder key. Its `fetch` sends only `content-type`, `accept`, `anthropic-beta`, `anthropic-version` and `X-GitHub-Token`, and the token is read again for every request, so a long conversation outlives a token refresh. The SDK's own headers (its `x-stainless-*` telemetry, the placeholder `Authorization`) never leave the browser, and an SDK upgrade that adds a header can't break the preflight. The SDK retries twice on rate limits, server errors and dropped connections, and honours `retry-after` and `x-should-retry`. A 401 from the Worker gets one retry with a fresh token (`getAccessToken({ rejected })`, as `github-client.js` does). A sign-in that has ended (`SignedOutError`) reaches the SDK as a 401 that isn't retried, so the panel gets one `AuthenticationError` (`isSignedOut()`), not a dropped connection after two retries.
 - **The request** (`claude-params.js`): `claudeParams()` builds each request:
   - the chosen model and effort, with `max_tokens` 64,000;
   - adaptive thinking, with its summaries shown;

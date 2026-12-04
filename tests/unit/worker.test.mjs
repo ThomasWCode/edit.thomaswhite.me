@@ -600,6 +600,7 @@ test("claude: no key, no sign-in, no length, too large, a beta not allowed, a st
   const off = setup();
   const noKey = await off.handle(claudeRequest("/claude/v1/messages"), ENV);
   assert.equal(noKey.status, 503);
+  assert.equal(noKey.headers.get("x-should-retry"), "false", "the SDK doesn't retry what can't succeed");
   assert.equal(await errorType(noKey), "not_configured");
 
   const { handle, calls } = setup({ ...userRoute(TOM) });
@@ -618,8 +619,23 @@ test("claude: no key, no sign-in, no length, too large, a beta not allowed, a st
   assert.equal(await errorType(refused), "permission_error");
   assert.equal(strangers.calls.length, 1, "a stranger never reaches Anthropic");
 
+  // A token GitHub rejects is a 401 the client can refresh, not retried by the SDK;
+  // GitHub failing is a 502, after the Worker's own two retries.
   const github = setup({ "GET https://api.github.com/user": () => json(401, {}) });
-  assert.equal((await github.handle(claudeRequest("/claude/v1/messages"), AI_ENV)).status, 502);
+  const rejected = await github.handle(claudeRequest("/claude/v1/messages"), AI_ENV);
+  assert.equal(rejected.status, 401);
+  assert.equal(await errorType(rejected), "authentication_error");
+  assert.equal(rejected.headers.get("x-should-retry"), "false");
+  const githubDown = setup({ "GET https://api.github.com/user": () => json(503, {}) });
+  assert.equal((await githubDown.handle(claudeRequest("/claude/v1/messages"), AI_ENV)).status, 502);
+  assert.equal(githubDown.calls.length, 3);
+
+  // Anthropic refusing the key isn't the sign-in's fault, so it can't come back as a 401.
+  const badKey = setup({ ...userRoute(TOM), [`POST ${MESSAGES}`]: () => json(401, { type: "error", error: { type: "authentication_error", message: "invalid x-api-key" } }) });
+  const keyRefused = await badKey.handle(claudeRequest("/claude/v1/messages"), AI_ENV);
+  assert.equal(keyRefused.status, 502);
+  assert.equal(keyRefused.headers.get("x-should-retry"), "false");
+  assert.match((await keyRefused.json()).error.message, /refused the Worker's CLAUDE_HOMEPAGE_API_KEY/);
 
   const down = setup({ ...userRoute(TOM), [`POST ${MESSAGES}`]: () => Promise.reject(new TypeError("fetch failed")) });
   const unreachable = await down.handle(claudeRequest("/claude/v1/messages"), AI_ENV);

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createFakeAnthropic } from "../../dev/fake-anthropic.js";
-import { CLAUDE_HEADERS, createClaudeClient } from "../../src/claude-client.js";
+import { CLAUDE_HEADERS, createClaudeClient, isSignedOut } from "../../src/claude-client.js";
 import { createHandler } from "../../worker/index.mjs";
 
 const WORKER = "https://site-editor-auth.thomaswhite.workers.dev";
@@ -118,4 +118,57 @@ test("the Worker's refusals and Anthropic's errors reach the SDK as its typed er
     refused.withOptions({ maxRetries: 0 }).messages.create({ model: "claude-opus-5-5", max_tokens: 10, messages: [{ role: "user", content: "hi" }] }),
     (error) => error instanceof Anthropic.PermissionDeniedError && /owner/.test(error.message),
   );
+});
+
+test("a token GitHub rejects is refreshed once and the request sent again; a sign-in that ended is one AuthenticationError", async () => {
+  const anthropic = createFakeAnthropic({ turns: [{ content: [{ type: "text", text: "Hi." }], stop_reason: "end_turn" }] });
+  const checked = [];
+  const handle = createHandler({
+    fetch: async (input, init = {}) => {
+      if (String(input) === "https://api.github.com/user") {
+        const token = new Headers(init.headers).get("Authorization");
+        checked.push(token);
+        const ok = token === "Bearer ghu_fresh";
+        return new Response(JSON.stringify(ok ? { id: 172206513, login: "ThomasWCode" } : { message: "Bad credentials" }), { status: ok ? 200 : 401 });
+      }
+      return anthropic.fetch(input, init);
+    },
+    randomBytes: (length) => new Uint8Array(length),
+    now: () => Date.now(),
+    sleep: async () => {},
+  });
+  const fetch = async (input, init) => handle(await asBrowser(input, init), ENV);
+  const asked = [];
+  const getAccessToken = async ({ rejected = null } = {}) => {
+    asked.push(rejected);
+    return rejected ? "ghu_fresh" : "ghu_stale";
+  };
+  const client = await createClaudeClient({ workerUrl: WORKER, fetch, getAccessToken, load });
+  // The fake answers every message with a stream, as the panel will ask for.
+  const message = await client.messages.stream({ model: "claude-opus-5-5", max_tokens: 10, messages: [{ role: "user", content: "hi" }] }).finalMessage();
+  assert.equal(message.content[0].text, "Hi.");
+  assert.deepEqual(asked, [null, "ghu_stale"], "the rejected token is named, as github-client.js does");
+  assert.deepEqual(checked, ["Bearer ghu_stale", "Bearer ghu_fresh"]);
+
+  // auth.js throws SignedOutError when the session is gone: no retries, one clear error.
+  const { Anthropic } = await load();
+  let calls = 0;
+  const ended = await createClaudeClient({
+    workerUrl: WORKER,
+    fetch: async (...args) => {
+      calls += 1;
+      return fetch(...args);
+    },
+    getAccessToken: async () => {
+      const error = new Error("Your sign-in has expired. Sign in again.");
+      error.name = "SignedOutError";
+      throw error;
+    },
+    load,
+  });
+  await assert.rejects(
+    ended.messages.create({ model: "claude-opus-5-5", max_tokens: 10, messages: [{ role: "user", content: "hi" }] }),
+    (error) => error instanceof Anthropic.AuthenticationError && isSignedOut(error) && /sign-in has expired/.test(error.message),
+  );
+  assert.equal(calls, 0, "nothing was sent, and the SDK didn't retry");
 });

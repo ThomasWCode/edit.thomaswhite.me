@@ -301,8 +301,9 @@ function corsHeaders(origin) {
 
 // An error in the Messages API's own shape, so the SDK in the editor reads it
 // as it reads Anthropic's.
-function claudeError(status, type, message, headers = {}) {
-  return jsonResponse(status, { type: "error", error: { type, message } }, headers);
+// `retry: false` sets x-should-retry, so the SDK doesn't try again what can't succeed.
+function claudeError(status, type, message, headers = {}, { retry = true } = {}) {
+  return jsonResponse(status, { type: "error", error: { type, message } }, retry ? headers : { ...headers, "x-should-retry": "false" });
 }
 
 export function createHandler({ fetch, randomBytes, now, sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)) }) {
@@ -346,6 +347,12 @@ export function createHandler({ fetch, randomBytes, now, sleep = (ms) => new Pro
   // a 5xx, a 429) would lose the new pair and sign the editor out: those are
   // retried twice. Anything else, or a third failure, returns null.
   async function getUser(accessToken) {
+    return (await checkUser(accessToken)).user ?? null;
+  }
+
+  // The same check, telling a token GitHub rejected ({ rejected: true }, its
+  // 401) from GitHub failing ({}), for routes whose caller can refresh the token.
+  async function checkUser(accessToken) {
     for (let attempt = 0; ; attempt += 1) {
       let response = null;
       try {
@@ -357,10 +364,11 @@ export function createHandler({ fetch, randomBytes, now, sleep = (ms) => new Pro
       }
       if (response && response.ok) {
         const user = await response.json();
-        return { id: user.id, login: user.login };
+        return { user: { id: user.id, login: user.login } };
       }
+      if (response?.status === 401) return { rejected: true };
       const passing = !response || response.status >= 500 || response.status === 429;
-      if (!passing || attempt >= USER_RETRY_DELAYS_MS.length) return null;
+      if (!passing || attempt >= USER_RETRY_DELAYS_MS.length) return {};
       await sleep(USER_RETRY_DELAYS_MS[attempt]);
     }
   }
@@ -541,7 +549,7 @@ export function createHandler({ fetch, randomBytes, now, sleep = (ms) => new Pro
   // Ask Claude's requests, passed through to the same path on the Anthropic
   // API once the token in X-GitHub-Token is the owner's.
   async function claude(request, config, cors, method, path) {
-    if (!config.claudeKey) return claudeError(503, "not_configured", "The Worker has no CLAUDE_HOMEPAGE_API_KEY.", cors);
+    if (!config.claudeKey) return claudeError(503, "not_configured", "The Worker has no CLAUDE_HOMEPAGE_API_KEY.", cors, { retry: false });
     const token = request.headers.get("X-GitHub-Token");
     if (!token) return claudeError(401, "authentication_error", "Sign in to the editor first.", cors);
     let length = null;
@@ -557,7 +565,8 @@ export function createHandler({ fetch, randomBytes, now, sleep = (ms) => new Pro
     const refused = betas.find((beta) => !CLAUDE_BETAS.has(beta));
     if (refused) return claudeError(400, "invalid_request_error", `The beta ${refused} is not allowed here.`, cors);
 
-    const user = await getUser(token);
+    const { user, rejected } = await checkUser(token);
+    if (rejected) return claudeError(401, "authentication_error", "GitHub rejected the sign-in token.", cors, { retry: false });
     if (!user) return claudeError(502, "api_error", "GitHub could not confirm the sign-in.", cors);
     if (!isAllowed(config, user)) return claudeError(403, "permission_error", "Only the site's owner can ask Claude.", cors);
 
@@ -583,6 +592,12 @@ export function createHandler({ fetch, randomBytes, now, sleep = (ms) => new Pro
       });
     } catch {
       return claudeError(504, "api_error", "Anthropic could not be reached.", cors);
+    }
+    // Anthropic refusing the key is the Worker's problem, not the sign-in's:
+    // a 401 from here always means GitHub rejected the token (see claude-client.js).
+    if (upstream.status === 401) {
+      await upstream.body?.cancel();
+      return claudeError(502, "api_error", "Anthropic refused the Worker's CLAUDE_HOMEPAGE_API_KEY.", cors, { retry: false });
     }
     const passed = {};
     for (const name of CLAUDE_RESPONSE_HEADERS) {
