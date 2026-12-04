@@ -457,7 +457,10 @@ export function createToolRunner({ workspace, target, search }) {
     await workspace.placeUpload(upload.id, path);
     effects.changed.add(path);
     const size = upload.width && upload.height ? `${upload.width}×${upload.height}, ` : "";
-    const location = upload.location ? " It holds GPS location data: Tom is warned in review." : "";
+    // Said either way for a file the editor reads for one (a photo, an MP4 or
+    // MOV video): Claude can't read the metadata itself, as its copy has none.
+    const read = upload.kind === "image" || upload.mediaType === "video/mp4" || upload.mediaType === "video/quicktime";
+    const location = upload.location ? " It holds GPS location data: Tom is warned in review." : read ? " The editor found no GPS location data in it." : "";
     return `Placed upload ${upload.id} at ${path} (${size}${Math.round(upload.size / 1024)} KB).${location}`;
   }
 

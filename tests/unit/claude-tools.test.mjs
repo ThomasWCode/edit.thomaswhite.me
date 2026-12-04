@@ -285,6 +285,15 @@ test("place_upload makes a new file from an upload, where the site keeps that ki
   const placed = await run(call("place_upload", { upload: "u1", path: "/Images/talk-2026.jpg" }));
   assert.equal(placed.result.content, "Placed upload u1 at Images/talk-2026.jpg (4032×3024, 3174 KB). It holds GPS location data: Tom is warned in review.");
   assert.deepEqual(placed.effects.changed, ["Images/talk-2026.jpg"]);
+  // Without a location, Claude is told the editor looked: it can't itself.
+  const plain = {
+    u5: { ...UPLOADS.u1, id: "u5", location: false },
+    u6: { id: "u6", name: "clip.webm", kind: "video", mediaType: "video/webm", size: 2048, location: false, fileIds: [] },
+  };
+  const quiet = createToolRunner({ workspace: workspace(SITE, { uploads: plain }), target, search });
+  assert.match((await quiet(call("place_upload", { upload: "u5", path: "Images/plain.jpg" }))).result.content, /KB\)\. The editor found no GPS location data in it\.$/);
+  // A WebM isn't read for one, so nothing is said.
+  assert.match((await quiet(call("place_upload", { upload: "u6", path: "Images/clip.webm" }))).result.content, /KB\)\.$/);
   assert.deepEqual(space.placed, [{ id: "u1", path: "Images/talk-2026.jpg" }]);
   for (const [input, message] of [
     [{ upload: "u1", path: "Images/old.jpg" }, /already exists/],

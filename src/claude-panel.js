@@ -14,7 +14,7 @@ import { DEFAULT_EFFORT, DEFAULT_MODEL, EFFORTS, formatDollars, MODELS, modelInf
 import { systemPrompt, toolLine, userContent } from "./claude-prompt.js";
 import { createToolRunner, TOOLS } from "./claude-tools.js";
 import { imagesIn, MAX_CONVERSATION_IMAGES, MAX_REQUEST_IMAGES } from "./claude-uploads.js";
-import { button, h } from "./dom.js";
+import { button, externalLink, h } from "./dom.js";
 import { searchInWorker } from "./search-runner.js";
 import { checkUpload, prepareUpload } from "./upload-media.js";
 
@@ -118,17 +118,28 @@ export function createClaudePanel({ root, target, workspace, getClient, store, s
     // round of tools now running has shown, which join it as the round ends.
     imageRoom: () => MAX_REQUEST_IMAGES - imagesIn(conversation.messages) - roundImages,
     // Prepare media waits on GitHub for a minute or two; Stop ends the wait,
-    // and closes Tom's dialog if it is still open.
-    prepareMedia(items) {
-      let told = false;
-      return workspace.prepareMedia(items, {
-        signal: running?.signal,
-        onStatus: ({ phase }) => {
-          if (phase !== "running" || told) return;
-          told = true;
-          toast("Prepare media is running on GitHub: it takes a minute or two.");
-        },
-      });
+    // and closes Tom's dialog if it is still open. A line in the conversation
+    // says so for as long as it runs, with the run's link once GitHub lists
+    // it; it isn't kept, as the tool's own line follows.
+    async prepareMedia(items) {
+      let waiting = null;
+      try {
+        return await workspace.prepareMedia(items, {
+          signal: running?.signal,
+          onStatus: ({ phase, url }) => {
+            if (phase !== "running") return;
+            if (!waiting) {
+              waiting = h("p", { class: "claude-tool claude-waiting", role: "status" }, "Prepare media is running on GitHub: it takes a minute or two.");
+              const near = isNearEnd();
+              log.append(waiting);
+              scrollToEnd(near);
+            }
+            if (url && /^https:\/\/github\.com\//.test(url) && !waiting.querySelector("a")) waiting.append(" ", externalLink(url, "See the run"));
+          },
+        });
+      } finally {
+        waiting?.remove();
+      }
     },
   };
   let roundImages = 0;
