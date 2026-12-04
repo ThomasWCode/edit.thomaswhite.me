@@ -416,7 +416,7 @@ test("signed out mid-request, the conversation is kept up to the last tool resul
   expect(messages[2].content[0]).toMatchObject({ type: "tool_result", tool_use_id: "toolu_1" });
 });
 
-test("Claude's changes made while a Save is on its way stay under review: Undo ends it only once both are undone", async ({ page }) => {
+test("Send waits while a Save is on its way; after it, Undo ends Claude's review only once both its changes are undone", async ({ page }) => {
   const fake = await createFake();
   const change = (id, from, to) => ({ type: "tool_use", id, name: "str_replace_based_edit_tool", input: { command: "str_replace", path: "index.html", old_str: from, new_str: to } });
   const anthropic = createFakeAnthropic({
@@ -444,11 +444,17 @@ test("Claude's changes made while a Save is on its way stay under review: Undo e
   await page.locator("#save-dialog .dialog-actions .button--primary").click();
   await expect.poll(() => held).toBe(true);
 
+  // Claude would change the file the save is committing: Send is refused, the message kept.
   await send(page, "Add two words.");
-  await expect(page.locator(".claude-item--assistant .claude-text").last()).toHaveText("Two changes.");
+  await expect(page.locator("#toast")).toContainText("GitHub is still working on a save");
+  expect(anthropic.requests).toHaveLength(0);
+  await expect(page.locator(".claude-input")).toHaveValue("Add two words.");
   release();
   await expect(page.locator("#status-line")).not.toHaveText("Working on GitHub…");
   expect(fake.fileAt("edits", "index.html")).toContain("interesting. Mine.</p>");
+
+  await page.locator(".claude-actions button", { hasText: "Send" }).click();
+  await expect(page.locator(".claude-item--assistant .claude-text").last()).toHaveText("Two changes.");
 
   // One Undo takes back Claude's second change; its first still waits for review.
   await page.locator("#undo-button").click();

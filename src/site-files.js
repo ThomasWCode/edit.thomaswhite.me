@@ -8,6 +8,12 @@ const SKIPPED_DIRECTORIES = new Set([
   "playwright-report", "scripts", "test-results", "tests",
 ]);
 
+// Whether a change to `path` can move a captured page's pixels, so the visual
+// baselines need refreshing: the captured pages and the shared files they load.
+export function movesBaselines(target, path) {
+  return target.visualBaselinePages.includes(path) || target.visualBaselineFolders.some((folder) => path.startsWith(folder));
+}
+
 export function isPublishedHtml(path) {
   if (!path.endsWith(".html")) return false;
   const folders = path.split("/").slice(0, -1);

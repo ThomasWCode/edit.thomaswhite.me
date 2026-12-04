@@ -42,7 +42,7 @@ import { newPostSource, normaliseMarkdown, recordSlugs } from "./markdown-files.
 import { attribute, blockText, buildPageModel, collapse, EDITOR_DRAFT_KINDS, pageTitle, previousElementSibling, textOf } from "./page-model.js";
 import { createPreview } from "./preview.js";
 import { BusyError, createPublishFlow, SaveConflictError } from "./publish-flow.js";
-import { fallbackLabel, fileKind, isPublishedHtml, labelFromTitle, liveUrl, markdownFiles, readOnlyReason, sortPages } from "./site-files.js";
+import { fallbackLabel, fileKind, isPublishedHtml, labelFromTitle, liveUrl, markdownFiles, movesBaselines, readOnlyReason, sortPages } from "./site-files.js";
 import { addAfter, removalInfo, removeBlock } from "./structure.js";
 import { createWorkingStore } from "./working-store.js";
 
@@ -1358,7 +1358,7 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
         h("section", { class: "save-file" }, h("h3", {}, "Across the site"), h("ul", { class: "finding-list" }, siteFindings.map((finding) => findingItem(finding, entries.get(finding.path), close)))),
       );
     }
-    const baseline = results.some(({ entry }) => target.visualBaselinePages.includes(entry.path));
+    const baseline = results.some(({ entry }) => movesBaselines(target, entry.path));
     for (const { entry, findings } of results) {
       const text = entry.kind === "markdown" ? normaliseMarkdown(entry.working) : entry.working;
       const counts = countLineChanges(entry.original || "", text);
@@ -1374,7 +1374,7 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
       );
     }
     const notes = [];
-    if (baseline) notes.push("The homepage, Programming or Gallery changed: Publish refreshes their screenshot baselines on GitHub first.");
+    if (baseline) notes.push("This can change how the homepage, Programming or Gallery look: Publish refreshes their screenshot baselines on GitHub first.");
     if (flow.state.pr) notes.push("The pull request is open, so its checks run again on this save (about 19 minutes of Windows Actions time).");
     else notes.push("Saving commits to the edits branch only. Nothing runs on GitHub until you publish.");
     if (waiting.length) notes.push(`Claude's changes to ${waitingNames(waiting)} wait for your review, so they aren't in this save.`);
@@ -1623,7 +1623,7 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
     const dialog = $("publish-dialog");
     const state = flow.state;
     const pr = state.pr;
-    const captured = state.changedPaths.some((path) => target.visualBaselinePages.includes(path));
+    const captured = state.changedPaths.some((path) => movesBaselines(target, path));
     const stepState = (done, active) => (done ? "done" : active ? "active" : "todo");
     const icons = { passed: "✓", failed: "✗", running: "…", waiting: "·" };
     const steps = [];
@@ -1914,6 +1914,8 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
       currentPath: () => currentPath,
       takeQuote,
       setBusy: setClaudeBusy,
+      // A save, publish or reload under way: Claude's changes would race it.
+      canStart: () => (flow.state.busy ? "GitHub is still working on a save, a publish or a reload: send when it has finished." : null),
       onSignedOut: () => onSignedOut("You're signed out. Sign in again to carry on; unsaved edits and the conversation with Claude stay in this tab."),
       confirm: (options) => confirmAction($("confirm-dialog"), options),
       toast,

@@ -31,7 +31,7 @@
 
 import { describeFile, hasAutoTitle, noteBelowOf, noteOf, otherFile, prDescription, summarise } from "./describe.js";
 import { gitBlobSha, GitHubError } from "./github-client.js";
-import { sortPages } from "./site-files.js";
+import { movesBaselines, sortPages } from "./site-files.js";
 
 // The title when the changes can't be described (and of pull requests opened
 // before titles were generated).
@@ -156,7 +156,7 @@ export function createPublishFlow({ client, target, sleep = (ms) => new Promise(
     }
   }
 
-  const baselineChanged = () => state.changedPaths.some((path) => target.visualBaselinePages.includes(path));
+  const baselineChanged = () => state.changedPaths.some((path) => movesBaselines(target, path));
 
   // The files main and edits have both changed since they parted: where a
   // clash between them lies.

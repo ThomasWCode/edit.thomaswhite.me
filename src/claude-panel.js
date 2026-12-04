@@ -75,9 +75,11 @@ function writeSetting(storage, key, value) {
 // claudeWorkspace). getClient(): the SDK client, made on first use.
 // currentPath(): the file open in the editor. takeQuote(): the selection in
 // the open file as { path, what, text }, or null. setBusy(on): pauses editing
-// while Claude works. confirm(options): the editor's confirm dialog. review:
-// the element app.js keeps current with Claude's changes waiting for review.
-export function createClaudePanel({ root, target, workspace, getClient, store, storage, currentPath, takeQuote, setBusy, onSignedOut, confirm, toast, review = null }) {
+// while Claude works. canStart(): null, or why Claude can't start now (the
+// editor is saving or publishing). confirm(options): the editor's confirm
+// dialog. review: the element app.js keeps current with Claude's changes
+// waiting for review.
+export function createClaudePanel({ root, target, workspace, getClient, store, storage, currentPath, takeQuote, setBusy, canStart = () => null, onSignedOut, confirm, toast, review = null }) {
   // A search stops with Tom's Stop, as well as at its time budget.
   const runTool = createToolRunner({ workspace, target, search: (files, query) => searchInWorker(files, query, { signal: running?.signal }) });
   let conversation = emptyConversation();
@@ -264,8 +266,15 @@ export function createClaudePanel({ root, target, workspace, getClient, store, s
 
   // ---- Talking to Claude -----------------------------------------------------------
 
+  // Claude changes files, so it waits while GitHub works on them.
+  function refusedStart() {
+    const wait = canStart();
+    if (wait) toast(wait, "warning");
+    return Boolean(wait);
+  }
+
   async function sendMessage() {
-    if (running || shutDown) return;
+    if (running || shutDown || refusedStart()) return;
     const text = input.value.trim();
     if (!text) {
       toast(quotes.length ? "Say what Claude should do with the quote." : "Write what Claude should do first.", "warning");
@@ -284,7 +293,7 @@ export function createClaudePanel({ root, target, workspace, getClient, store, s
   }
 
   async function carryOn() {
-    if (running || shutDown) return;
+    if (running || shutDown || refusedStart()) return;
     begin();
     // After a cut-off answer, Claude is asked to carry on; after the tool
     // limit, the conversation already ends with the tools' results.

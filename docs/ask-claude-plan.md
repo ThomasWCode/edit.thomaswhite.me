@@ -23,6 +23,8 @@ Planned on 4 December 2026 with Tom; being built in stages (see "Status"). When 
   - **A stopped answer isn't costed:** Anthropic charges up to the Stop, but its usage never arrives, and the cost line says so.
   - **No six-day close yet:** it belongs with uploads (stage 6), as only a `file_id` can expire.
   - **The conversation lives in IndexedDB**, not sessionStorage (too small once images are in it), and Sign out clears it.
+  - **The baseline trigger widens now, not at stage 7:** Claude can change `CSS/` and `JS/` from stage 3, so a change under `CSS/`, `JS/`, `Fonts/` or `Images/` refreshes the baselines at Publish. That means more of the baseline bot's commits on `edits` (the open item under "Risks").
+  - **Claude can't start while GitHub works on a save, a publish or a reload:** Send and Continue wait, so Claude's changes never race the files being committed.
 
 ## What Tom asked for
 
