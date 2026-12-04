@@ -278,7 +278,9 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
       entry.working = record.working;
       entry.log = Array.isArray(record.log) ? record.log : [];
       entry.stale = aside.length ? aside : null;
-      entry.claude = record.claude && typeof record.claude.working === "string" ? record.claude : null;
+      // The undo steps aren't kept over a reload, so Undo can no longer reach
+      // the snapshot: only Accept or Reject ends the review.
+      entry.claude = record.claude && typeof record.claude.working === "string" ? { ...record.claude, undoDepth: -1 } : null;
       if (record.isNew) entry.isNew = true;
       if (entry.kind === "page") {
         try {
@@ -286,6 +288,7 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
         } catch {
           entry.working = entry.original;
           entry.model = entry.originalModel;
+          entry.claude = null;
           persist(entry);
         }
       }
@@ -2617,6 +2620,7 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
     startSave,
     stop() {
       clearInterval(pollTimer);
+      if (claudePanel) claudePanel.stop();
     },
     // Ask Claude's panel runs its tools against this.
     claudeWorkspace,

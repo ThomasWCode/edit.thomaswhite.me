@@ -84,6 +84,8 @@ export function createClaudePanel({ root, target, workspace, getClient, store, s
   let live = null;
   let saveRefused = false;
   let isOpen = false;
+  // Set when the editor stops (Sign out): nothing more is run or kept.
+  let shutDown = false;
   const openListeners = new Set();
 
   const modelIds = MODELS.map((model) => model.id);
@@ -250,6 +252,7 @@ export function createClaudePanel({ root, target, workspace, getClient, store, s
   }
 
   async function persist() {
+    if (shutDown) return;
     const kept = await store.save(conversation);
     if (!kept && !saveRefused) {
       saveRefused = true;
@@ -260,13 +263,14 @@ export function createClaudePanel({ root, target, workspace, getClient, store, s
   // ---- Talking to Claude -----------------------------------------------------------
 
   async function sendMessage() {
-    if (running) return;
+    if (running || shutDown) return;
     const text = input.value.trim();
     if (!text) {
       toast(quotes.length ? "Say what Claude should do with the quote." : "Write what Claude should do first.", "warning");
       input.focus();
       return;
     }
+    begin();
     await ready;
     if (conversation.system === null) conversation.system = systemPrompt({ siteAgents: await readSiteAgents() });
     conversation.messages = addUserTurn(conversation.messages, userContent({ text, openPath: currentPath(), quotes }));
@@ -278,7 +282,8 @@ export function createClaudePanel({ root, target, workspace, getClient, store, s
   }
 
   async function carryOn() {
-    if (running) return;
+    if (running || shutDown) return;
+    begin();
     // After a cut-off answer, Claude is asked to carry on; after the tool
     // limit, the conversation already ends with the tools' results.
     if (conversation.messages.at(-1)?.role === "assistant") {
@@ -296,24 +301,30 @@ export function createClaudePanel({ root, target, workspace, getClient, store, s
     }
   }
 
+  // Claims the panel for one request before anything is awaited, so a second
+  // Send (or Ctrl+Enter) can't start another on the same conversation.
+  function begin() {
+    running = new AbortController();
+    renderControls();
+    setBusy(true);
+  }
+
+  // Runs the request begin() claimed, and always lets the panel go again.
   async function run() {
     const model = modelSelect.value;
     const effort = effortSelect.value;
-    let client;
-    try {
-      client = await getClient();
-    } catch (error) {
-      note(`Ask Claude couldn't start: ${errorText(error)}`, "error");
-      return;
-    }
-    running = new AbortController();
-    conversation.lastStop = null;
-    renderControls();
-    setBusy(true);
-    await persist();
     let dollars = 0;
     let unpriced = 0;
     try {
+      let client;
+      try {
+        client = await getClient();
+      } catch (error) {
+        note(`Ask Claude couldn't start: ${errorText(error)}`, "error");
+        return;
+      }
+      conversation.lastStop = null;
+      await persist();
       const result = await runRequest({
         client,
         model,
@@ -332,6 +343,8 @@ export function createClaudePanel({ root, target, workspace, getClient, store, s
             conversation.dollars += event.dollars;
             conversation.unpriced += event.unpriced;
             renderTotal();
+            // So a reload mid-request still shows what has been spent.
+            persist();
           } else if (event.type === "fallback") {
             note(`${modelLabel(event.from)} couldn't answer this, so ${modelLabel(event.to)} took over, at its own price.`, "warning");
           } else if (event.type === "tool") {
@@ -443,6 +456,11 @@ export function createClaudePanel({ root, target, workspace, getClient, store, s
       openListeners.add(listener);
     },
     addQuote,
+    // Stops a running request and keeps nothing more (the editor is stopping).
+    stop() {
+      shutDown = true;
+      running?.abort();
+    },
     // For the tests: wait for the stored conversation to load.
     ready,
   };

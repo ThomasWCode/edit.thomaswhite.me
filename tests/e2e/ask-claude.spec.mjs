@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { createFakeAnthropic } from "../../dev/fake-anthropic.js";
-import { createFake, frame, openEditor, readFixture } from "./support.mjs";
+import { createFake, frame, openEditor, readFixture, typeAtEnd } from "./support.mjs";
 
 const WORKER = "https://site-editor-auth.thomaswhite.workers.dev";
 const LINE = "<p>Pick whatever sounds a bit interesting.</p>";
@@ -77,6 +77,52 @@ test("Ask Claude changes a page with its tools, shows the cost, and keeps the co
   await expect(page.locator(".claude-total")).toHaveText("This conversation: $0.0024");
   await expect(frame(page).locator("p", { hasText: "Pick whatever sounds interesting." })).toBeVisible();
   await expect(page.locator(".claude-review h3")).toHaveText("Claude's changes (1 file)");
+
+  // The undo steps don't survive the reload, so typing and Undo can't end the review.
+  await typeAtEnd(page, frame(page).locator("p", { hasText: "Pick whatever sounds interesting." }), " Really.");
+  await page.keyboard.press("Enter");
+  await page.locator("#undo-button").click();
+  await expect(frame(page).locator("p", { hasText: "Pick whatever sounds interesting." })).not.toContainText("Really.");
+  await expect(page.locator(".claude-review h3")).toHaveText("Claude's changes (1 file)");
+  await expect(page.locator("#save-button")).toHaveText("Save");
+});
+
+const storedConversations = (page) =>
+  page.evaluate(
+    () =>
+      new Promise((resolve) => {
+        const request = globalThis.indexedDB.open("siteEditor.claude", 1);
+        request.onsuccess = () => {
+          const all = request.result.transaction("conversations").objectStore("conversations").getAll();
+          all.onsuccess = () => resolve(all.result.length);
+        };
+      }),
+  );
+
+test("a fast second Send makes no second request, and Sign out clears the stored conversation", async ({ page }) => {
+  const fake = await createFake();
+  const anthropic = createFakeAnthropic({ turns: [{ content: [{ type: "text", text: "Hello." }], stop_reason: "end_turn" }] });
+  await openEditor(page, fake, { beforeLoad: (page) => routeClaude(page, anthropic) });
+  await page.locator("#claude-button").click();
+  // Both presses in one tick, before the first send has awaited anything.
+  await page.evaluate(() => {
+    const input = document.querySelector(".claude-input");
+    const press = () => input.dispatchEvent(new globalThis.KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true }));
+    input.value = "Hi.";
+    press();
+    input.value = "Hi again.";
+    press();
+  });
+  await expect(page.locator(".claude-item--assistant .claude-text")).toHaveText(["Hello."]);
+  await expect(page.locator(".claude-actions button", { hasText: "Send" })).toBeEnabled();
+  expect(anthropic.requests).toHaveLength(1);
+  await expect(page.locator(".claude-note")).toHaveCount(0);
+  expect(await storedConversations(page)).toBe(1);
+
+  await page.locator("#account-summary").click();
+  await page.locator("#sign-out-button").click();
+  await expect(page.locator("#signin-view")).toBeVisible();
+  expect(await storedConversations(page)).toBe(0);
 });
 
 test("Claude's changes are reviewed: a page accepted and saved as Tom's edit, a new page and a private file rejected", async ({ page }) => {

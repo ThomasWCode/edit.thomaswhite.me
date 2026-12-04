@@ -109,6 +109,9 @@ async function start() {
     const confirmed = await auth.signOut({ everywhere });
     signingOut = false;
     if (app) app.stop();
+    // The conversation with Claude can hold private text (the Record's, read
+    // by its tools), and IndexedDB outlives the tab: Sign out clears it.
+    await claude.store.clear();
     if (confirmed) showSignIn(auth, everywhere ? "Signed out on every device." : "Signed out.", "info");
     else showSignIn(auth, "Signed out here, but GitHub could not be told. If this device is lost, revoke the app under Authorized GitHub Apps.", "warning");
   };
