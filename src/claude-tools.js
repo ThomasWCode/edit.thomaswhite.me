@@ -17,6 +17,7 @@
 // the conversation stays valid.
 
 import { isPrivatePath } from "./describe.js";
+import { MAX_SEARCH_LINE, SearchTimeout } from "./search-lines.js";
 import { fileKind, isPublishedHtml, readOnlyReason } from "./site-files.js";
 
 export const PAGE_MANIFEST = "tests/support/page-manifest.mjs";
@@ -30,8 +31,6 @@ const MAX_VIEW_CHARS = 100_000;
 const MAX_LISTING = 300;
 const MAX_PATTERN = 200;
 const MAX_SEARCH_FILES = 400;
-const MAX_SEARCH_HITS = 100;
-const MAX_SEARCH_LINE = 5000;
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 
 const SCOPE =
@@ -155,7 +154,11 @@ function requireString(input, name, { allowEmpty = false } = {}) {
   return value;
 }
 
-export function createToolRunner({ workspace, target }) {
+// search(files, query): search-lines.js's searchLines, run where it can be
+// stopped (search-runner.js's searchInWorker in the editor). Required, so a
+// runaway regular expression never runs on the main thread.
+export function createToolRunner({ workspace, target, search }) {
+  if (typeof search !== "function") throw new TypeError("createToolRunner needs a search function.");
   const has = (path) => workspace.paths().includes(path);
 
   async function readExisting(path, effects) {
@@ -297,26 +300,20 @@ export function createToolRunner({ workspace, target }) {
       if (input[flag] !== undefined && typeof input[flag] !== "boolean") throw new ToolError(`${flag} must be true or false.`);
     }
     const within = input.path === undefined ? "" : normalisePath(input.path);
-    let matches;
     if (input.regex) {
-      let expression;
       try {
-        expression = new RegExp(pattern, input.ignore_case ? "i" : "");
+        new RegExp(pattern, input.ignore_case ? "i" : "");
       } catch (error) {
         throw new ToolError(`pattern isn't a valid regular expression: ${error.message}`);
       }
-      matches = (line) => expression.test(line);
-    } else {
-      const needle = input.ignore_case ? pattern.toLowerCase() : pattern;
-      matches = (line) => (input.ignore_case ? line.toLowerCase() : line).includes(needle);
     }
     const files = workspace
       .paths()
       .filter((path) => !BINARY.test(path) && (!within || path === within || path.startsWith(`${within}/`)))
       .sort();
-    const hits = [];
-    let total = 0;
-    let skippedLines = 0;
+    // The texts are read here, unsaved working copies included; the matching
+    // runs in search(), off the main thread (search-runner.js).
+    const texts = [];
     let unreadable = 0;
     for (const path of files.slice(0, MAX_SEARCH_FILES)) {
       let text;
@@ -326,20 +323,17 @@ export function createToolRunner({ workspace, target }) {
         unreadable += 1;
         continue;
       }
-      if (text === null) continue;
-      let found = false;
-      text.split("\n").forEach((line, index) => {
-        if (line.length > MAX_SEARCH_LINE) {
-          skippedLines += 1;
-          return;
-        }
-        if (!matches(line)) return;
-        found = true;
-        total += 1;
-        if (hits.length < MAX_SEARCH_HITS) hits.push(`${path}:${index + 1}: ${line.trim().slice(0, 300)}`);
-      });
-      if (found && isPrivatePath(path)) effects.privateRead.add(path);
+      if (text !== null) texts.push({ path, text });
     }
+    let outcome;
+    try {
+      outcome = await search(texts, { pattern, regex: Boolean(input.regex), ignoreCase: Boolean(input.ignore_case) });
+    } catch (error) {
+      if (error instanceof SearchTimeout) throw new ToolError(`${error.message} The pattern backtracks too much: use plain text or a simpler expression.`);
+      throw error;
+    }
+    const { hits, total, skippedLines, foundPaths } = outcome;
+    for (const path of foundPaths) if (isPrivatePath(path)) effects.privateRead.add(path);
     const notes = [];
     if (total > hits.length) notes.push(`${total - hits.length} more matches not shown: narrow the pattern or the path.`);
     if (files.length > MAX_SEARCH_FILES) notes.push(`Only the first ${MAX_SEARCH_FILES} of ${files.length} files were searched: give a path.`);

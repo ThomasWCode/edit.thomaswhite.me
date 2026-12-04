@@ -96,8 +96,12 @@ export async function runRequest({
 
     switch (message.stop_reason) {
       case "tool_use": {
-        messages.push({ role: "assistant", content: replayContent(message.content) });
-        const calls = message.content.filter((block) => block.type === "tool_use");
+        // Only the calls sent back are run: one from before a fallback is
+        // dropped from the history, so it must not change anything either.
+        const content = replayContent(message.content);
+        messages.push({ role: "assistant", content });
+        const calls = content.filter((block) => block.type === "tool_use");
+        if (!calls.length) return done("end_turn");
         const results = [];
         for (const block of calls) {
           if (signal?.aborted) {

@@ -5,6 +5,9 @@ import { createClaudeClient } from "../../src/claude-client.js";
 import { addUserTurn, replayContent, runRequest } from "../../src/claude-loop.js";
 import { createToolRunner, PAGE_MANIFEST, TOOLS } from "../../src/claude-tools.js";
 import { targets } from "../../src/config.js";
+import { searchLines } from "../../src/search-lines.js";
+
+const search = async (files, query) => searchLines(files, query);
 
 // The real SDK, straight to the fake (the Worker's part is claude-client.test.mjs's).
 const load = () => import("../../vendor/anthropic-sdk.js");
@@ -43,7 +46,7 @@ test("a request views, edits and finishes, with every result sent back and the c
     ...BASE,
     client,
     messages: prompt("Use watch, not see."),
-    runTool: createToolRunner({ workspace: space, target: targets.preview }),
+    runTool: createToolRunner({ workspace: space, target: targets.preview, search }),
     onEvent: (event) => events.push(event),
   });
   assert.equal(outcome.stopped, "end_turn");
@@ -73,7 +76,7 @@ test("several tool calls in one turn get their results in one user message, in o
     { content: [tool("toolu_a", { command: "view", path: "physics.html" }), tool("toolu_b", { command: "view", path: "nope.html" })], stop_reason: "tool_use" },
     { content: [{ type: "text", text: "Done." }], stop_reason: "end_turn" },
   ]);
-  await runRequest({ ...BASE, client, messages: prompt("Look."), runTool: createToolRunner({ workspace: workspace(SITE), target: targets.preview }) });
+  await runRequest({ ...BASE, client, messages: prompt("Look."), runTool: createToolRunner({ workspace: workspace(SITE), target: targets.preview, search }) });
   const results = anthropic.requests[1].body.messages[2].content;
   assert.deepEqual(results.map((block) => [block.tool_use_id, block.is_error ?? false]), [["toolu_a", false], ["toolu_b", true]]);
 });
@@ -83,7 +86,7 @@ test("Stop during the tool calls answers the ones not run, so the history stays 
     { content: [tool("toolu_a", { command: "view", path: "physics.html" }), tool("toolu_b", { command: "view", path: "physics.html" })], stop_reason: "tool_use" },
   ]);
   const controller = new AbortController();
-  const runTool = createToolRunner({ workspace: workspace(SITE), target: targets.preview });
+  const runTool = createToolRunner({ workspace: workspace(SITE), target: targets.preview, search });
   const outcome = await runRequest({
     ...BASE,
     client,
@@ -117,7 +120,7 @@ test("Stop mid-stream ends the request and keeps nothing of the cut-off turn", a
 test("the tool-turn limit stops a long run with a valid history, and Continue carries on", async () => {
   const turns = Array.from({ length: 3 }, (_, index) => ({ content: [tool(`toolu_${index}`, { command: "view", path: "physics.html" })], stop_reason: "tool_use" }));
   const { client } = await setup([...turns, { content: [{ type: "text", text: "Done." }], stop_reason: "end_turn" }]);
-  const runTool = createToolRunner({ workspace: workspace(SITE), target: targets.preview });
+  const runTool = createToolRunner({ workspace: workspace(SITE), target: targets.preview, search });
   const first = await runRequest({ ...BASE, client, messages: prompt("Look."), runTool, maxToolTurns: 3 });
   assert.equal(first.stopped, "turn_limit");
   assert.equal(first.messages.at(-1).role, "user");
@@ -177,4 +180,27 @@ test("after a fallback, thinking and tool calls from before it aren't sent back,
   // Each attempt at its own model's price: Fable's declined one, then Opus's.
   assert.ok(Math.abs(outcome.dollars - ((100 * 8 + 5 * 40) + (100 * 4 + 20 * 20)) / 1e6) < 1e-12);
   assert.equal(outcome.unpriced, 0);
+});
+
+test("a tool call from before a fallback is neither run nor answered: only the ones sent back are", async () => {
+  const { client } = await setup([
+    {
+      content: [
+        tool("toolu_old", { command: "str_replace", path: "physics.html", old_str: "see", new_str: "spot" }),
+        { type: "fallback", from: { model: "claude-fable-5-2" }, to: { model: "claude-opus-5-5" } },
+        tool("toolu_new", { command: "view", path: "physics.html" }),
+      ],
+      stop_reason: "tool_use",
+      model: "claude-opus-5-5",
+    },
+    { content: [{ type: "text", text: "Done." }], stop_reason: "end_turn", model: "claude-opus-5-5" },
+  ]);
+  const space = workspace(SITE);
+  const runTool = createToolRunner({ workspace: space, target: targets.preview, search });
+  const outcome = await runRequest({ ...BASE, model: "claude-fable-5-2", client, messages: prompt("Hi."), runTool });
+  assert.equal(outcome.stopped, "end_turn");
+  assert.equal(space.map.get("physics.html"), SITE["physics.html"], "the dropped edit changed nothing");
+  const [, assistant, results] = outcome.messages;
+  assert.deepEqual(assistant.content.filter((block) => block.type === "tool_use").map((block) => block.id), ["toolu_new"]);
+  assert.deepEqual(results.content.map((block) => block.tool_use_id), ["toolu_new"], "no orphaned result");
 });

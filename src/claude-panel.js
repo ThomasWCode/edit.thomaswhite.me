@@ -14,6 +14,7 @@ import { DEFAULT_EFFORT, DEFAULT_MODEL, EFFORTS, formatDollars, MODELS, modelInf
 import { systemPrompt, toolLine, userContent } from "./claude-prompt.js";
 import { createToolRunner, TOOLS } from "./claude-tools.js";
 import { button, h } from "./dom.js";
+import { searchInWorker } from "./search-runner.js";
 
 const MODEL_KEY = "siteEditor.claude.model";
 const EFFORT_KEY = "siteEditor.claude.effort";
@@ -77,7 +78,8 @@ function writeSetting(storage, key, value) {
 // while Claude works. confirm(options): the editor's confirm dialog. review:
 // the element app.js keeps current with Claude's changes waiting for review.
 export function createClaudePanel({ root, target, workspace, getClient, store, storage, currentPath, takeQuote, setBusy, onSignedOut, confirm, toast, review = null }) {
-  const runTool = createToolRunner({ workspace, target });
+  // A search stops with Tom's Stop, as well as at its time budget.
+  const runTool = createToolRunner({ workspace, target, search: (files, query) => searchInWorker(files, query, { signal: running?.signal }) });
   let conversation = emptyConversation();
   let quotes = [];
   let running = null;

@@ -361,7 +361,9 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
     entry.undo.push({ working: entry.working, log: entry.log.map((item) => ({ ...item })) });
     if (entry.undo.length > UNDO_LIMIT) {
       entry.undo.shift();
-      if (entry.claude && entry.claude.undoDepth > 0) entry.claude.undoDepth -= 1;
+      // The snapshot from before Claude's change, once dropped, can't be
+      // undone back to: only Accept or Reject then ends the review (-1).
+      if (entry.claude) entry.claude.undoDepth = entry.claude.undoDepth > 0 ? entry.claude.undoDepth - 1 : -1;
     }
   }
 
@@ -1032,8 +1034,7 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
       }
     }
     if (changed.some((entry) => entry.kind === "page")) {
-      const models = pageEntries().filter((entry) => entry.status === "ready").map((entry) => entry.model);
-      for (const finding of checkSite(models, { slugs: recordSlugsNow() })) {
+      for (const finding of checkSite(checkedModels(), { slugs: recordSlugsNow() })) {
         findings.push({ path: finding.path || "the site", level: finding.level, message: finding.message });
       }
     }
@@ -1050,17 +1051,29 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
 
   // ---- Checks and Save -------------------------------------------------------------
 
-  function checkContext() {
-    const pages = pageEntries()
-      .filter((entry) => entry.status === "ready" && entry.model)
-      .map((entry) => ({ permalink: entry.model.permalink, ids: entry.model.ids, externalRedirect: isExternalRedirect(entry.model) }));
-    const files = [...flow.state.files.keys(), ...[...entries.values()].filter((entry) => entry.isNew).map((entry) => entry.path)];
+  // Each check sees the working copies, or with `saving` the site as Save
+  // would leave it: a file whose Claude changes wait for review is left out
+  // of the commit whole, so it counts as on GitHub (a new one, not at all).
+  const waitsOut = (entry, saving) => saving && Boolean(entry.claude);
+
+  // The page models the checks judge: see waitsOut.
+  function checkedModels(saving = false) {
+    return pageEntries()
+      .filter((entry) => entry.status === "ready" && entry.model && !(waitsOut(entry, saving) && entry.isNew))
+      .map((entry) => (waitsOut(entry, saving) ? entry.originalModel : entry.model));
+  }
+
+  function checkContext(saving = false) {
+    const pages = checkedModels(saving).map((model) => ({ permalink: model.permalink, ids: model.ids, externalRedirect: isExternalRedirect(model) }));
+    const files = [...flow.state.files.keys(), ...[...entries.values()].filter((entry) => entry.isNew && !waitsOut(entry, saving)).map((entry) => entry.path)];
     return siteContext({ pages, files });
   }
 
-  function recordSlugsNow() {
+  function recordSlugsNow(saving = false) {
     const record = entries.get(target.markdown.record);
-    return record && record.status === "ready" ? recordSlugs(record.working) : null;
+    if (!record || record.status !== "ready") return null;
+    if (!waitsOut(record, saving)) return recordSlugs(record.working);
+    return record.isNew ? null : recordSlugs(record.original);
   }
 
   async function startSave() {
@@ -1103,7 +1116,8 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
       return;
     }
     const unreadable = [...entries.values()].filter((entry) => entry.status === "error");
-    const context = checkContext();
+    // Judged as the commit leaves the site: waiting files as they are on GitHub.
+    const context = checkContext(true);
     const emptyFile = {
       level: "block",
       code: "empty-file",
@@ -1122,10 +1136,7 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
             ? []
             : [emptyFile],
     }));
-    const siteFindings = checkSite(
-      pageEntries().filter((entry) => entry.status === "ready").map((entry) => entry.model),
-      { slugs: recordSlugsNow() },
-    );
+    const siteFindings = checkSite(checkedModels(true), { slugs: recordSlugsNow(true) });
     for (const entry of unreadable) {
       siteFindings.push({
         level: "warn",

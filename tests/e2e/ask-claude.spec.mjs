@@ -87,6 +87,66 @@ test("Ask Claude changes a page with its tools, shows the cost, and keeps the co
   await expect(page.locator("#save-button")).toHaveText("Save");
 });
 
+test("past the undo limit, undoing every step left can't end a review: the state before Claude is gone", async ({ page }) => {
+  const fake = await createFake();
+  // 51 changes, one more than the 50 undo steps kept.
+  const bang = (count) => `interesting.${"!".repeat(count)}</p>`;
+  const changes = Array.from({ length: 51 }, (_, index) => ({
+    type: "tool_use",
+    id: `toolu_${index + 1}`,
+    name: "str_replace_based_edit_tool",
+    input: { command: "str_replace", path: "index.html", old_str: bang(index), new_str: bang(index + 1) },
+  }));
+  const anthropic = createFakeAnthropic({
+    turns: [
+      { content: changes, stop_reason: "tool_use" },
+      { content: [{ type: "text", text: "Done." }], stop_reason: "end_turn" },
+    ],
+  });
+  await openEditor(page, fake, { beforeLoad: (page) => routeClaude(page, anthropic) });
+  await page.locator("#claude-button").click();
+  await send(page, "Add some excitement.");
+  await expect(page.locator(".claude-item--assistant .claude-text").last()).toHaveText("Done.");
+  await expect(page.locator(".claude-review h3")).toHaveText("Claude's changes (1 file)");
+
+  for (let step = 0; step < 50; step += 1) await page.locator("#undo-button").click();
+  await expect(page.locator("#undo-button")).toBeDisabled();
+  // Claude's first change is still there, and still waits for review.
+  await expect(frame(page).locator("p", { hasText: "Pick whatever sounds a bit interesting.!" })).toBeVisible();
+  await expect(page.locator(".claude-review h3")).toHaveText("Claude's changes (1 file)");
+  await expect(page.locator("#save-button")).toHaveText("Save");
+});
+
+test("a search whose expression backtracks for ever is stopped at its budget, and the editor keeps working", async ({ page }) => {
+  const fake = await createFake();
+  const anthropic = createFakeAnthropic({
+    turns: [
+      { content: [{ type: "tool_use", id: "toolu_1", name: "search_site", input: { pattern: "(.+)+NO_MATCH", regex: true } }], stop_reason: "tool_use" },
+      { content: [{ type: "text", text: "I'll search for plain text instead." }], stop_reason: "end_turn" },
+    ],
+  });
+  await openEditor(page, fake, { beforeLoad: (page) => routeClaude(page, anthropic) });
+  await page.locator("#claude-button").click();
+  // The longest the main thread goes without running a timer.
+  await page.evaluate(() => {
+    let last = globalThis.performance.now();
+    globalThis.longestGap = 0;
+    globalThis.setInterval(() => {
+      const now = globalThis.performance.now();
+      globalThis.longestGap = Math.max(globalThis.longestGap, now - last);
+      last = now;
+    }, 50);
+  });
+  await send(page, "Find every mention of something.");
+  await expect(page.locator(".claude-item--assistant .claude-text").last()).toHaveText("I'll search for plain text instead.");
+  await expect(page.locator(".claude-tool--error")).toHaveText(/^Searched for “\(\.\+\)\+NO_MATCH”: refused\. The search took over 2 seconds/);
+  // The worker ground for two seconds; the editor never stalled meanwhile.
+  expect(await page.evaluate(() => globalThis.longestGap)).toBeLessThan(500);
+  const result = anthropic.requests[1].body.messages.at(-1).content[0];
+  expect(result).toMatchObject({ type: "tool_result", tool_use_id: "toolu_1", is_error: true });
+  expect(result.content).toMatch(/^The search took over 2 seconds and was stopped\./);
+});
+
 const storedConversations = (page) =>
   page.evaluate(
     () =>
@@ -184,6 +244,45 @@ test("Claude's changes are reviewed: a page accepted and saved as Tom's edit, a 
   await expect(page.locator(".claude-review")).toBeHidden();
   await expect(page.locator("#save-button")).toHaveText("Save");
   await expect(page.locator("#record-list .file-badge")).toHaveCount(0);
+});
+
+test("Save's checks judge the site as the commit leaves it: a link to a page still waiting for review is missing", async ({ page }) => {
+  const fake = await createFake();
+  const edit = (id, input) => ({ type: "tool_use", id, name: "str_replace_based_edit_tool", input });
+  const anthropic = createFakeAnthropic({
+    turns: [
+      {
+        content: [
+          edit("toolu_1", { command: "create", path: "talks.html", file_text: "---\npermalink: /talks/\n---\n\n<!doctype html>\n<html><head><title>Talks</title></head><body><main><h1>Talks</h1></main></body></html>\n" }),
+          edit("toolu_2", { command: "str_replace", path: "index.html", old_str: LINE, new_str: '<p>Pick whatever sounds a bit interesting, or see <a href="/talks/">my talks</a>.</p>' }),
+        ],
+        stop_reason: "tool_use",
+      },
+      { content: [{ type: "text", text: "Added a talks page and a link to it." }], stop_reason: "end_turn" },
+    ],
+  });
+  await openEditor(page, fake, { beforeLoad: (page) => routeClaude(page, anthropic) });
+  await page.locator("#claude-button").click();
+  await send(page, "Add a talks page and link to it from Home.");
+  await expect(page.locator(".claude-review h3")).toHaveText("Claude's changes (2 files)");
+  const row = (path) => page.locator(".claude-review-file").filter({ has: page.locator(`.claude-review-name[title="${path}"]`) });
+
+  // Home accepted, the new page still waiting: the link would point at nothing.
+  await row("index.html").locator("button", { hasText: "Accept" }).click();
+  await page.locator("#save-button").click();
+  const save = page.locator("#save-dialog");
+  await expect(save).toContainText("“/talks/” is not a page or a file in the site repository.");
+  await expect(save.locator(".dialog-actions .button--primary")).toBeDisabled();
+  await save.locator(".dialog-actions button", { hasText: "Cancel" }).click();
+
+  // The page accepted too: both go in one save, and the link is found.
+  await row("talks.html").locator("button", { hasText: "Review" }).click();
+  await page.locator("#review-dialog .dialog-actions button", { hasText: "Accept" }).click();
+  await expect(page.locator(".claude-review")).toBeHidden();
+  await page.locator("#save-button").click();
+  await expect(save).not.toContainText("is not a page or a file");
+  await expect(save.locator(".dialog-actions .button--primary")).toHaveText("Save 2 files");
+  await expect(save.locator(".dialog-actions .button--primary")).toBeEnabled();
 });
 
 test("a block is quoted from its toolbar into the next message, and a refused tool call says why", async ({ page }) => {
