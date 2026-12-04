@@ -620,6 +620,8 @@ test("Prepare media, once Tom agrees: the placed original goes to editor-media, 
   expect(request.message).toMatch(/^Media request /);
   expect(Buffer.from(fake.fileAt("editor-media", "Images/talk.png"))).toEqual(png);
   expect(JSON.parse(fake.fileAt("editor-media", "media-request.json")).items).toEqual([{ kind: "image", source: "Images/talk.png", widths: [480, 960] }]);
+  // Named by that commit, the original's blob is what Save sends.
+  expect((await storedBinary(page, "Images/talk.png")).sha).toBe(await gitBlobSha(png));
   expect(mediaResult(anthropic).content).toBe(
     [
       "Prepare media made 2 files:",
@@ -677,6 +679,33 @@ test("a copy Prepare media made still waits for review when its bytes can't be f
   await page.unroute(blocked);
   await page.locator("#other-list .file-link", { hasText: "talk-480.webp" }).click();
   await expect(page.locator("#binary-view .binary-media")).toBeVisible();
+});
+
+// A placed file's stored record (its working copy in sessionStorage).
+const storedBinary = (page, path) => {
+  const { owner, repo } = activeTarget();
+  return page.evaluate((key) => JSON.parse(globalThis.sessionStorage.getItem(key) ?? "null")?.binary ?? null, `siteEditor.working.v1:${owner}/${repo}:${path}`);
+};
+
+test("a request that fails before its commit lands leaves the placed original saved from its bytes, not by a blob nothing names", async ({ page }) => {
+  const fake = await createFake();
+  const anthropic = createFakeAnthropic({ turns: mediaTurns("The request failed.") });
+  await openEditor(page, fake, { beforeLoad: (page) => routeClaude(page, anthropic) });
+  const png = await squarePng(page, 40);
+  // The blob is made; the request's tree is not.
+  await page.route(
+    (url) => new URL(url).pathname.endsWith("/git/trees"),
+    (route) => (route.request().method() === "POST" ? route.abort() : route.fallback()),
+  );
+  await page.locator("#claude-button").click();
+  await page.locator(".claude-picker").setInputFiles({ name: "talk.png", mimeType: "image/png", buffer: png });
+  await send(page, "Put this on the site with its web copies.");
+  await page.locator("#confirm-dialog .dialog-actions button", { hasText: "Send it" }).click();
+  await expect(page.locator(".claude-item--assistant .claude-text").last()).toHaveText("The request failed.");
+  expect(mediaResult(anthropic).is_error).toBe(true);
+  expect(fake.requests.filter((request) => request.method === "POST" && request.path.endsWith("/git/blobs"))).toHaveLength(1);
+  expect(fake.head("editor-media")).toBeNull();
+  expect(await storedBinary(page, "Images/talk.png")).toEqual(expect.not.objectContaining({ sha: expect.anything() }));
 });
 
 test("Prepare media declined: nothing goes to GitHub, and Claude is told so", async ({ page }) => {

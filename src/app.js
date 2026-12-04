@@ -1203,18 +1203,29 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
       if (signal?.aborted) throw new DOMException("Stopped.", "AbortError");
       throw new MediaError("Tom declined to send the files to GitHub, so nothing was sent and nothing was made. Ask him before trying again.");
     }
+    // A placed source goes as a blob. Its file keeps the SHA (Save then sends
+    // it by SHA) only once the request's commit on editor-media names it: a
+    // blob no commit references may be pruned.
+    const blobbed = [];
     for (const source of sources) {
       if (source.sha) continue;
       const { entry } = source;
-      if (!entry.binary.sha) {
-        const kept = await binaryOf(entry);
-        if (!kept) throw new MediaError(`${source.path}'s bytes weren't kept: ask Tom to discard it, then place the upload again.`);
-        entry.binary.sha = await client.createBlob(bytesToBase64(new Uint8Array(await kept.blob.arrayBuffer())));
-        persist(entry);
+      if (entry.binary.sha) {
+        source.sha = entry.binary.sha;
+        continue;
       }
-      source.sha = entry.binary.sha;
+      const kept = await binaryOf(entry);
+      if (!kept) throw new MediaError(`${source.path}'s bytes weren't kept: ask Tom to discard it, then place the upload again.`);
+      source.sha = await client.createBlob(bytesToBase64(new Uint8Array(await kept.blob.arrayBuffer())));
+      blobbed.push(source);
     }
     const { outputs, url } = await media.request({ sources: sources.map(({ path, sha }) => ({ path, sha })), items, onStatus, signal });
+    for (const { path, entry, sha } of blobbed) {
+      // Unless Tom discarded or rejected it meanwhile.
+      if (entries.get(path) !== entry) continue;
+      entry.binary.sha = sha;
+      persist(entry);
+    }
     const results = [];
     for (const output of outputs) {
       try {
