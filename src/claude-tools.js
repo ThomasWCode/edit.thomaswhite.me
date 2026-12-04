@@ -88,7 +88,10 @@ export const TOOLS = [
       type: "object",
       properties: {
         upload: { type: "string", description: "The upload's id from Tom's message, such as u1." },
-        path: { type: "string", description: "The new file's path, such as Images/talk-2026.jpg. Letters, digits, '.', '_' and '-' only." },
+        path: {
+          type: "string",
+          description: "The new file's path, such as Images/talk-2026.jpg: an image or video directly in Images/, named in lowercase words joined by hyphens; a PDF at the top level (letters, digits, '.', '_' and '-').",
+        },
       },
       required: ["upload", "path"],
       additionalProperties: false,

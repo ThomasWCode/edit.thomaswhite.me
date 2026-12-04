@@ -182,6 +182,10 @@ export function placeRefusal(path, { kind, mediaType, size = 0 }) {
     if (!path.startsWith("Images/") || path.startsWith("Images/optimized/")) return "Images and videos go under Images/ (Images/optimized/ is for the derivatives Prepare media makes).";
     const allowed = (kind === "image" ? IMAGE_TYPES : VIDEO_TYPES)[mediaType] ?? [];
     if (!allowed.includes(extension)) return `This upload is ${mediaType}, so its name must end in ${allowed.join(" or ")}.`;
+    // The site's rule (its AGENTS.md, "Images"), which Prepare media needs too.
+    if (!/^Images\/[a-z0-9]+(?:-[a-z0-9]+)*\.[a-z0-9]+$/.test(path)) {
+      return "Images and videos go directly in Images/, named in lowercase words joined by hyphens, such as Images/talk-2026.jpg (the site's rule, which Prepare media needs).";
+    }
     return null;
   }
   if (kind === "pdf") {

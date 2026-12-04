@@ -64,7 +64,11 @@ test("GPS data is found in a JPEG's EXIF, and an EXIF without it is not flagged"
 test("place_upload puts images and videos under Images/ and a PDF at the top level, named for what they are", () => {
   const image = { kind: "image", mediaType: "image/jpeg" };
   assert.equal(placeRefusal("Images/talk.jpg", image), null);
-  assert.equal(placeRefusal("Images/events/talk.jpeg", image), null);
+  assert.equal(placeRefusal("Images/talk-2026.jpeg", image), null);
+  // Directly in Images/, lowercase and hyphenated, as the site names its images.
+  assert.match(placeRefusal("Images/events/talk.jpeg", image), /directly in Images\/, named in lowercase/);
+  assert.match(placeRefusal("Images/Talk.jpg", image), /lowercase words joined by hyphens/);
+  assert.match(placeRefusal("Images/talk_2026.jpg", image), /lowercase words joined by hyphens/);
   assert.match(placeRefusal("Images/talk.png", image), /must end in \.jpg or \.jpeg/);
   assert.match(placeRefusal("Images/optimized/talk-480.jpg", image), /Prepare media/);
   assert.match(placeRefusal("CSS/talk.jpg", image), /under Images\//);

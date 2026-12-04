@@ -26,6 +26,7 @@ Planned on 4 December 2026 with Tom; being built in stages (see "Status"). When 
   - **The baseline trigger widens now, not at stage 7:** Claude can change `CSS/` and `JS/` from stage 3, so a change under `CSS/`, `JS/`, `Fonts/` or `Images/` refreshes the baselines at Publish. That means more of the baseline bot's commits on `edits` (the open item under "Risks").
   - **Claude can't start while GitHub works on a save, a publish or a reload:** Send and Continue wait, so Claude's changes never race the files being committed.
 - 4 December 2026: stage 6 built: uploads, `place_upload`, binary working files, their review and Save by blob, and the preview's `blob:` URLs (`how-it-works.md`, "Uploads"). Where it departs from this plan:
+  - **Images and videos are placed directly in `Images/`**, named in lowercase words joined by hyphens, as the site's `AGENTS.md` names them, not in folders under it: Prepare media (stage 7) takes only such names.
   - **A PDF is placed at the top level**, beside `Tom-White-CV.pdf`, not under `docs/`: the site's `_config.yml` leaves `docs/` out of the build, so a PDF there would never be published.
   - **The six-day close counts from when the first upload was sent**, not from when the conversation was last used: a `file_id` expires seven days after its upload, however recently it was used.
   - **Text uploads go inside the message**, not to the Files API: they are at most 200 KB, and inline they are cached with the conversation and kept readable in it.
