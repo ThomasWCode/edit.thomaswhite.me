@@ -25,12 +25,18 @@ Planned on 4 December 2026 with Tom; not built yet. When it is built, `how-it-wo
 
 ## Facts checked (4 December 2026)
 
-- **Models and effort** (the claude-api reference, cached 3 November 2026): `claude-haiku-5-5`, `claude-sonnet-5-5`, `claude-opus-5-5` and `claude-fable-5-2` all accept `output_config.effort` from `low` to `max`. Defaults differ: `medium` on Haiku 5.5 and Opus 5.5, `high` on Sonnet 5.5, so the editor always sends the effort explicitly. Thinking can't be switched off on these models, and `tool_choice` `any` or `tool` is a 400, so neither is ever sent. Prices per million tokens, input and output: Haiku 5.5 $0.10 and $0.50, Sonnet 5.5 $2 and $10, Opus 5.5 $4 and $20, Fable 5.2 $8 and $40. Fable 5.2 needs the organisation's 30-day data retention.
+- **Models and effort** (the claude-api reference, cached 3 November 2026): `claude-haiku-5-5`, `claude-sonnet-5-5`, `claude-opus-5-5` and `claude-fable-5-2` all accept `output_config.effort` from `low` to `max`. Defaults differ: `medium` on Haiku 5.5 and Opus 5.5, `high` on Sonnet 5.5, so the editor always sends the effort explicitly. The editor never sends a `thinking` setting other than adaptive (`disabled` is a 400 on several of these models), and never `tool_choice` `any` or `tool` (a 400 on Sonnet 5.5, Opus 5.5 and Fable 5.2). Prices per million tokens, input and output: Haiku 5.5 $0.10 and $0.50, Sonnet 5.5 $2 and $10, Opus 5.5 $4 and $20, Fable 5.2 $8 and $40.
+- **Data retention** (the live "API and data retention" page): conversation content is not kept by default and is never used for training without permission. The exceptions are Fable 5.2, a "Covered Model" whose requests are kept for 30 days and which needs data retention enabled on the organisation or workspace; Files API uploads, kept until they expire or are deleted; and content flagged by Anthropic's safety systems, which may be kept for up to two years. This is narrower than the question put to Tom on 4 December, which said "kept under its API retention": the decision still stands.
 - **Inputs** (the live Files API page): the Messages API reads images (JPEG, PNG, GIF, WebP), PDFs and plain text. Other formats go through the code-execution tool as `container_upload`. **There is no video input**, so for a video Claude is shown still frames taken in the browser. Images over 2,576 pixels on the long edge are scaled down by the API, so the editor sends Claude a copy no larger than that and keeps the original for the site.
 - **Files API:** files up to 500 MB, kept until deleted or until `expires_in_seconds` (one hour to 90 days), and visible to every key in the workspace. Uploads and deletions are free; the content is billed as input tokens when used. A file referenced by `file_id` is not re-sent with every turn, which matters because the whole conversation is sent on each turn.
 - **Cloudflare Workers** (live limits page): a 100 MB request body; on the Free plan 10 ms of CPU per request, with no wall-clock limit while the client stays connected, streaming included. Waiting on Anthropic costs no CPU, so the proxy must stream bodies through without parsing them.
 - **The editor's Save** (`github-client.commitFiles`) writes text content inline in `POST /git/trees`. Binary files need `POST /git/blobs` (base64) first, or an existing blob's SHA in the tree.
-- **The site** keeps originals in `Images/` and WebP derivatives in `Images/optimized/`, named with their true width. A new page must be added to `tests/support/page-manifest.mjs`, or a static contract fails. The baseline workflow runs on `windows-latest`.
+- **The site** keeps originals in `Images/` and WebP derivatives in `Images/optimized/`, named with their true width. The baseline workflow runs on `windows-latest`. Its "Adding pages and posts" checklist needs, for a new page:
+  - the page in `tests/support/page-manifest.mjs` (or a static contract fails);
+  - for a top-level page, the navigation, its More copy, the mobile menu and the footer on every page;
+  - for a blog post, the `/blog/` list, its parent page's summary and JSON-LD.
+
+  All of these are pages or the manifest, so they fall within the scope of decision 5. `lighthouse.config.mjs` lists six fixed URLs, and a new page needn't join it.
 - Both repositories are private.
 
 ## How it fits together
@@ -63,7 +69,7 @@ Browser (edit.thomaswhite.me)                 Worker (site-editor-auth)         
 - **`str_replace_based_edit_tool`** (Anthropic's text editor tool, `text_editor_20250728`): `view` a file or folder, `str_replace`, `insert` and `create`, all on the working copies. Every path is checked against the scope in decision 5. A refused path returns an error result, never a silent skip.
 - **`search_site`**: a plain-text or regular-expression search over every loaded text file, returning paths, line numbers and lines.
 - **`run_checks`**: runs `checks.js` over Claude's changes so far and returns the findings, so Claude fixes what it can before Tom sees anything.
-- **`view_image`**: returns a site image or an upload as an image block, so Claude can look before using it.
+- **`view_image`**: returns a site image (read as a blob from GitHub, as files are now) or an upload as an image block, so Claude can look before using it.
 - **`place_upload`**: puts an upload into the repository at a path under `Images/` (or `docs/` for a PDF), as a new binary working file.
 - **`prepare_media`**: asks for WebP derivatives of an image at given widths, or an optimised MP4 of a video (see "Images and videos"). Tom confirms each call in the panel, because it costs Actions minutes. The tool result lists each file made, with its true width, height and size, which Claude then writes into `srcset`, `width` and `height`.
 - No web, no network and no GitHub access. Site files and uploads are data, never instructions: the system prompt says so, and nothing Claude does reaches GitHub without Tom's review and Save.
@@ -77,27 +83,28 @@ Browser (edit.thomaswhite.me)                 Worker (site-editor-auth)         
 - **Videos** stay in the browser. The editor takes a still frame every two seconds (20 at most, through `<video>` and a canvas) and sends those, with the video's length, size and dimensions. Claude is told it sees frames, not the video.
 - **Other files** (Word, Excel) are refused with a note to export them as PDF. Code execution could read them, but it adds container cost for something rare: an open item.
 - **Clear conversation** deletes its Files API files through the Worker and its uploads from IndexedDB.
+- **A conversation lasts as long as its uploads:** history is append-only, so once a `file_id` in it expires, every later request would fail. A conversation that has gone six days unused is closed: it can be read, but not continued. Its changes, reviewed or not, stay as they are.
 
 ### Images and videos: "Prepare media"
 
 A new workflow in the site repository, `.github/workflows/prepare-media.yml`, with its own pull request there.
 
-1. When Claude calls `prepare_media`, the editor commits the originals and a `media-request.json` (source paths, kind, widths) as Tom to the scratch branch `editor-media`. It is created fresh from the loaded head each time, the one ref the editor force-updates.
+1. When Claude calls `prepare_media`, the editor commits the originals and a `media-request.json` (source paths, kind, widths) as Tom to the scratch branch `editor-media`. Each request adds a commit on top, never replacing earlier ones, so every derivative that an unsaved working file points to stays reachable and GitHub never garbage-collects it. The branch is reset to the loaded head only when no unsaved file in any tab points at it (a Save, or a Discard of those files). This is the one ref the editor may force-update.
 2. It dispatches the workflow on `editor-media` and follows the run by ID, as it follows the baseline run (every 15 seconds, 30 minutes at most).
 3. The workflow refuses any other branch and reads its inputs through environment variables, never `${{ }}` in a `run` step. It runs the site's commands: `magick … -auto-orient -strip -colorspace sRGB -resize "<w>x>" -quality 92 -define webp:method=6` for each width, and for a video `ffmpeg -i … -an -c:v libx264 -preset slow -crf 26 -pix_fmt yuv420p -movflags +faststart -map_metadata -1`, plus a poster frame. It names each derivative with its true width, writes `media-result.json` from `magick identify`, and commits it all to `editor-media` as `github-actions[bot]`. That commit never leaves the scratch branch.
 4. The editor reads the new tree and adds the original and every derivative as binary working files by blob SHA. Save then commits them as Tom with `{ path, mode, type: "blob", sha }` tree entries. No bytes are uploaded twice.
 5. Until Save, the preview shows the new files through `blob:` URLs: `render-copy.js` maps the pending paths in `src`, `srcset` and `poster`.
 
-The runner is `windows-latest`, to match Tom's local ImageMagick and ffmpeg builds. Library versions can still differ, so the bytes may not match a local run exactly, but the settings do. Each run costs about two Windows-weighted minutes.
+The runner is `windows-latest`, to match Tom's local ImageMagick and ffmpeg builds. Library versions can still differ, so the bytes may not match a local run exactly, but the settings do. Both of these are to check in the spike (stage 0b): whether `magick` and `ffmpeg` are already on the runner or need installing, and the cost per run, estimated (not measured) at two to four Windows-weighted minutes.
 
-**Baselines:** Publish already dispatches **Update visual baselines** when `index.html`, `programming.html` or `gallery.html` change. It will also run when a file under `Images/` that those pages reference changes. `run_checks` tells Claude when a change will mean new baselines.
+**Baselines:** Publish already dispatches **Update visual baselines** when `index.html`, `programming.html` or `gallery.html` change. With Claude able to change CSS, JavaScript and the shared header and footer, that isn't enough: any of them can move a captured page's pixels without its HTML changing. So the trigger widens to any change under `CSS/`, `JS/`, `Fonts/` or `Images/` as well. A needless baseline run (about 4 Windows-weighted minutes) is cheaper than a failed CI run followed by one. `run_checks` tells Claude when a change will mean new baselines.
 
 ### Review before commit
 
 - **Claude's changes land as unsaved working copies, marked "by Claude"** with the turn that made them. Before Claude's first change to a file in a request, the editor snapshots that file's working copy (Tom's unsaved edits included).
 - **While Claude is working, editing is paused**, with a Stop button that aborts the stream. Changes from finished tool calls stay for review.
 - **The review panel**, "Claude's changes (N files)", shows each file with the existing diff view: word runs for changed blocks, raw line hunks, and for binary files a preview with dimensions and size. Each file has **Accept** and **Reject**. Reject restores the snapshot. Accept makes it an ordinary unsaved change, which Undo can take back.
-- **Flags** that need an explicit Accept: a private file (the Record, a blog source), with its own alert as soon as Claude changes it; anything outside `main` or in a locked part; a new page; a deleted file.
+- **Flags** that need an explicit Accept: a private file (the Record, a blog source), with its own alert as soon as Claude changes it; anything outside `main` or in a locked part; a new page. Claude can't delete files: no tool does it, and Save can't commit a deletion. Deleting stays Claude-session work.
 - **Save** commits only accepted changes. While any Claude change is waiting for review, Save says how many and leaves them out. The commit message comes from `describe.js` as now, so an accepted change reads like any other edit.
 
 ### Checks
@@ -118,7 +125,7 @@ The runner is `windows-latest`, to match Tom's local ImageMagick and ffmpeg buil
 - `worker/index.mjs`, `describe()`: the Groq call becomes `POST https://api.anthropic.com/v1/messages` with `claude-sonnet-5-5` (the `DESCRIBE_MODEL` variable in `wrangler.toml`, replacing `GROQ_MODEL`) and the same `CLAUDE_HOMEPAGE_API_KEY`. The request: `output_config: { effort: "low", format: { type: "json_schema", schema: SUGGESTION_SCHEMA } }`, `max_tokens` 1,500, the same prompts as the system prompt, the changes JSON as the user message, `fallbacks: "default"`, and the same 25-second timeout.
 - Errors keep their codes: no key 503; Anthropic's 429 becomes `rate_limited` with `retry-after`; unreachable or overloaded 504; a refusal or an unusable answer 502.
 - `src/suggest.js` and `src/app.js`: "Groq" becomes "Claude" in the messages and labels. Nothing else in the client changes.
-- The prompts are checked live on real changes as the editor sends them, and the schema is compiled live once (about a cent each), before the tests are rewritten.
+- The prompts are checked live on real changes as the editor sends them, and the schema is compiled live once (about a cent each), before the tests are rewritten. The same check watches for thinking eating into `max_tokens` (cutting the JSON short) or passing the 25-second timeout. If either happens, raise `max_tokens`, or send `thinking: {type: "between_tools"}`, which Sonnet 5.5 accepts at `low` effort.
 - About $0.005 per suggestion (roughly 1,500 tokens in and 200 out).
 - After the deploy: `npx wrangler secret delete GROQ_API_KEY`, and remove the Groq paragraphs and the Zero Data Retention note from `setup.md`.
 
@@ -168,7 +175,7 @@ The runner is `windows-latest`, to match Tom's local ImageMagick and ffmpeg buil
 
 ## Setup Tom does
 
-1. In the Anthropic Console: a workspace for the editor, `CLAUDE_HOMEPAGE_API_KEY` created in it, a monthly spend limit, and the 30-day retention setting Fable 5.2 needs. The key is already in the user environment variable.
+1. In the Anthropic Console: a workspace for the editor, `CLAUDE_HOMEPAGE_API_KEY` created in it, and a monthly spend limit. The key is already in the user environment variable. If a Fable 5.2 request answers 400 "must have data retention enabled", turn on **Standard data retention** for that workspace at platform.claude.com/data-controls/retention. It is probably on already, since only zero-retention organisations are refused.
 2. After stage 0's deploy, approve deleting the Groq key.
 3. Merge the site repository's Prepare media pull request, and check that the `author-check` ruleset doesn't block pushes to `editor-media`.
 
@@ -179,6 +186,7 @@ Local commits on a branch per stage group; one pull request per group, Codex rev
 | Stage | What | Estimate |
 | --- | --- | --- |
 | 0 | `/describe` on Sonnet 5.5: Worker, client text, tests, live prompt check, docs, deploy, Groq key removed | 1.5 h |
+| 0b | Spike, before building on them: the vendored SDK in the browser streaming through the Worker (CORS, custom headers, SSE); a blob made by the workflow on `editor-media` used by SHA in a commit made with Tom's token; `magick` and `ffmpeg` on `windows-latest`; the text editor tool's handler rules in the claude-api reference (one replacement only, errors as `is_error` results, paths confined) | 1.5 h |
 | 1 | Worker proxy routes, health check, tests, deploy | 2 h |
 | 2 | Vendored SDK bundle and the client wrapper (streaming, Stop, fallbacks, usage, cost) | 2 h |
 | 3 | Tool executor over working copies, scope, `run_checks`, `view_image`, `search_site` | 3 h |
@@ -188,7 +196,7 @@ Local commits on a branch per stage group; one pull request per group, Codex rev
 | 7 | Prepare media: the site workflow (its own pull request), the `editor-media` flow, the baseline trigger | 4 h |
 | 8 | Playwright journeys, the docs pass, the live checks with Tom | 4 h |
 
-Total: about 28 hours of session work. Stage 0 stands alone and can ship first.
+Total: about 30 hours of session work. Stage 0 stands alone and can ship first.
 
 ## Risks and open items
 
@@ -199,5 +207,5 @@ Total: about 28 hours of session work. Stage 0 stands alone and can ship first.
 - **Office files** are refused for now (above).
 - **Cost:** Fable 5.2 at `max` over many files can cost several dollars a request. The soft cap and the Console limit are the guards.
 - **Workers CPU:** if the Free plan's 10 ms ever trips on a large `/describe` body or the identity check, Workers Paid costs $5 a month.
-- **Data:** Anthropic keeps API data under its retention policy (30 days needed for Fable 5.2), and Files API files until they expire (seven days) or are deleted. The Record goes to Anthropic whenever Claude reads it (decision 4).
+- **Data:** see "Data retention" above. The Record goes to Anthropic whenever Claude reads it (decision 4). It is kept for 30 days when the model is Fable 5.2, and for seven days if Claude reads it as an upload rather than through a tool.
 - **Switching targets** (`how-it-works.md`): the Prepare media workflow and the `editor-media` branch must exist in the main site repository too before `active` switches to `"main"`.
