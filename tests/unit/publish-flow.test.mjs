@@ -523,6 +523,26 @@ test("a save retried after its response was lost does not commit the same change
   assert.equal(flow.state.aheadBy, 1);
 });
 
+test("a binary file is saved as a blob by its SHA, in the same commit as the text", async () => {
+  const { fake, flow } = await setup();
+  const loaded = await flow.load();
+  // A PNG's signature, a NUL and bytes that aren't UTF-8.
+  const bytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0xff, 0xfe, 0x80]);
+  const edit = await change("physics.html", "Thinking about things", "Thinking, with a picture", loaded.files.get("physics.html"), fake);
+  const image = { path: "images/new/photo.png", bytes, loadedSha: null };
+  const saved = await flow.save([edit, image], "a page and its picture");
+  assert.deepEqual(fake.fileAt("edits", "images/new/photo.png"), bytes, "the bytes arrive unchanged");
+  assert.match(fake.fileAt("edits", "physics.html"), /Thinking, with a picture/);
+  assert.equal(saved.files.get("images/new/photo.png"), await gitBlobSha(bytes));
+  assert.equal(flow.state.files.get("images/new/photo.png"), await gitBlobSha(bytes));
+  assert.equal(countRequests(fake, "POST", /^\/git\/blobs$/), 1, "one blob, for the binary file only");
+  assert.equal(countRequests(fake, "POST", /^\/git\/commits$/), 1, "one commit for both");
+  // Saved again (its answer lost, say): already there, so nothing is sent.
+  await flow.save([image], "again");
+  assert.equal(countRequests(fake, "POST", /^\/git\/blobs$/), 1);
+  assert.equal(countRequests(fake, "POST", /^\/git\/commits$/), 1);
+});
+
 test("a pull request merged or closed on GitHub itself is noticed", async () => {
   const { fake, flow } = await setup();
   const loaded = await flow.load();
