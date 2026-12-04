@@ -48,6 +48,11 @@ test("each upload is named, then sent as Claude sees it: by file, as frames, or 
   assert.match(systemPrompt({ siteAgents: null }), /place_upload puts an image, a video or a PDF/);
   assert.equal(toolLine({ name: "view_image", input: { upload: "u1" } }, {}), "Looked at upload u1");
   assert.equal(toolLine({ name: "place_upload", input: { upload: "u1", path: "/Images/talk.jpg" } }, {}), "Placed upload u1 at Images/talk.jpg");
+  assert.match(systemPrompt({ siteAgents: null }), /prepare_media makes them from an original in Images\/ with the site's own workflow, once Tom agrees/);
+  const prepare = (items) => ({ name: "prepare_media", input: { items } });
+  assert.equal(toolLine(prepare([{ source: "Images/talk.jpg" }, { source: "/Images/clip.mp4" }]), {}), "Asked Prepare media for Images/talk.jpg, Images/clip.mp4");
+  assert.equal(toolLine(prepare("not a list"), {}), "Asked Prepare media for nothing");
+  assert.equal(toolLine(prepare([{ source: "Images/talk.jpg" }]), { is_error: true, content: "Tom declined." }), "Asked Prepare media for Images/talk.jpg: refused. Tom declined.");
 });
 
 test("each tool call reads as one line, refusals with their reason", () => {
