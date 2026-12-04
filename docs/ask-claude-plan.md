@@ -22,6 +22,7 @@ Planned on 4 December 2026 with Tom; not built yet. When it is built, `how-it-wo
 4. **Claude may always read and edit the Record and the blog sources** (`docs/record.md`, `docs/blog-sources/*.md`). Tom is alerted each time: a line in the conversation when Claude reads one, and a separate alert and review for any change to one. This lifts, for Ask Claude only, the rule that `docs/` text never leaves the browser. The commit and pull request suggestions keep sending counts only.
 5. **Scope: pages, CSS, JavaScript, images and new pages.** The header, footer, `<head>` and locked parts may be changed, flagged in review. Never: `.github/`, `scripts/`, `tests/` (except `tests/support/page-manifest.mjs`, which every new page must join), package files, `CNAME`, `_config.yml` and the lint, test and Lighthouse configs. `cv.html` stays read-only (the CV needs its PDF rebuilt, which can't happen in the browser), and so do the three redirects.
 6. **The commit and pull request suggestions (`/describe`) move from Groq to Claude Sonnet 5.5**, with the same key, and the Groq key is removed afterwards.
+7. **No spending cap of any kind** (Tom, 4 December): no per-conversation or per-turn limit in the editor, and no spend limit on the key. The editor shows what each conversation has cost so far instead.
 
 ## Facts checked (4 December 2026)
 
@@ -129,12 +130,13 @@ The runner is `windows-latest`, to match Tom's local ImageMagick and ffmpeg buil
 - About $0.005 per suggestion (roughly 1,500 tokens in and 200 out).
 - After the deploy: `npx wrangler secret delete GROQ_API_KEY`, and remove the Groq paragraphs and the Zero Data Retention note from `setup.md`.
 
-### Cost controls
+### Cost shown, not capped
 
-- Each turn shows its tokens (input, cache reads, output) and an estimated cost from a price table in `src/config.js`; the conversation shows its total.
-- A soft cap of $5 per conversation (in `config.js`): beyond it, the panel asks before each further turn. The panel also says when one turn costs over $1.
-- **The real cap is Tom's:** put the key in its own Anthropic Console workspace with a monthly spend limit. That also keeps the Files API uploads apart from anything else.
-- Nothing is sent until Tom presses Send. The tool loop stops at 40 turns, at Stop, or at a refusal.
+- **The conversation's total so far** sits at the top of the panel and updates as each turn streams in. It is worked out from the API's own `usage` (input, cache writes, cache reads, output) and a price table in `src/config.js`, per model, so a conversation that switched models is added up correctly. A turn finished by a fallback model is priced at that model's rates, from `usage.iterations`.
+- Each turn shows its own cost and tokens beside it.
+- The total is kept with the conversation in IndexedDB, so it survives a reload.
+- It is labelled an estimate: the Console's usage page is the bill. The price table is checked against Anthropic's pricing page whenever a model is added.
+- No cap (decision 7): nothing stops or asks because of cost. Nothing is sent until Tom presses Send, and a request ends at Stop, at a refusal, or after 40 tool turns. The 40-turn limit guards against a runaway loop, not against cost, and Continue carries on past it.
 
 ### Content Security Policy
 
@@ -169,13 +171,13 @@ The runner is `windows-latest`, to match Tom's local ImageMagick and ffmpeg buil
 
 - `AGENTS.md`: the private-files rule is split (Ask Claude may send `docs/` text, `/describe` may not); the Groq secret rule becomes `CLAUDE_HOMEPAGE_API_KEY`; the vendored SDK; the scope list; Claude never commits.
 - `how-it-works.md`: a new "Ask Claude" section; "AI suggestions" rewritten for Sonnet 5.5; "Security review", the CSP and the module table updated.
-- `setup.md`: the secret, the Console workspace and spend limit, the site's new workflow, the live checks, removing Groq.
+- `setup.md`: the secret, the Console workspace, the site's new workflow, the live checks, removing Groq.
 - `README.md`: one line for Ask Claude; Groq becomes Claude.
 - The site repository: its `AGENTS.md` names the Prepare media workflow and the `editor-media` branch.
 
 ## Setup Tom does
 
-1. In the Anthropic Console: a workspace for the editor, `CLAUDE_HOMEPAGE_API_KEY` created in it, and a monthly spend limit. The key is already in the user environment variable. If a Fable 5.2 request answers 400 "must have data retention enabled", turn on **Standard data retention** for that workspace at platform.claude.com/data-controls/retention. It is probably on already, since only zero-retention organisations are refused.
+1. In the Anthropic Console: a workspace for the editor, with `CLAUDE_HOMEPAGE_API_KEY` created in it, so its Files API uploads are kept apart from anything else. No spend limit (decision 7). The key is already in the user environment variable. If a Fable 5.2 request answers 400 "must have data retention enabled", turn on **Standard data retention** for that workspace at platform.claude.com/data-controls/retention. It is probably on already, since only zero-retention organisations are refused.
 2. After stage 0's deploy, approve deleting the Groq key.
 3. Merge the site repository's Prepare media pull request, and check that the `author-check` ruleset doesn't block pushes to `editor-media`.
 
@@ -205,7 +207,7 @@ Total: about 30 hours of session work. Stage 0 stands alone and can ship first.
 - **iPhone HEIC photos:** browsers other than Safari can't decode HEIC for Claude's copy, and the runner's ImageMagick needs libheif for the original. To check at stage 6; the fallback is to ask for JPEG.
 - **Large videos:** GitHub refuses files over 100 MB and warns over 50 MB. The editor refuses uploads over 50 MB for the site and says why.
 - **Office files** are refused for now (above).
-- **Cost:** Fable 5.2 at `max` over many files can cost several dollars a request. The soft cap and the Console limit are the guards.
+- **Cost:** Fable 5.2 at `max` over many files can cost several dollars a request, and nothing caps it (decision 7). The running total in the panel is the only guard.
 - **Workers CPU:** if the Free plan's 10 ms ever trips on a large `/describe` body or the identity check, Workers Paid costs $5 a month.
 - **Data:** see "Data retention" above. The Record goes to Anthropic whenever Claude reads it (decision 4). It is kept for 30 days when the model is Fable 5.2, and for seven days if Claude reads it as an upload rather than through a tool.
 - **Switching targets** (`how-it-works.md`): the Prepare media workflow and the `editor-media` branch must exist in the main site repository too before `active` switches to `"main"`.
