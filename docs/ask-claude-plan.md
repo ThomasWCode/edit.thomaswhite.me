@@ -1,0 +1,203 @@
+# Plan: Ask Claude in edit.thomaswhite.me
+
+Planned on 4 December 2026 with Tom; not built yet. When it is built, `how-it-works.md` will describe the code, and this file will keep the decisions and where the build departs from them, as `plan.md` does for the editor itself.
+
+## Status
+
+- 4 December 2026: plan written after four clarifying questions. Nothing implemented. The next step is Tom's go-ahead for stage 0.
+
+## What Tom asked for
+
+- Ask Claude for changes to the site from the editor, using the API key in `CLAUDE_HOMEPAGE_API_KEY`.
+- Choose the model (Claude Haiku 5.5, Sonnet 5.5, Opus 5.5, Fable 5.2) and the effort (low, medium, high, xhigh, max) for each request.
+- Upload images, videos and other files. Claude can read them and, where needed, add them to the site.
+- Review every change before it is committed.
+- Added during planning: Claude must see unsaved edits; images and videos must be made as the site's `AGENTS.md` makes them locally; screenshot baselines must follow; no commit may be credited to a bot; and the AI suggestions for commit messages and pull requests move from Groq to Claude Sonnet 5.5.
+
+## Decisions taken with Tom (4 December 2026)
+
+1. **Claude runs from the browser, against the editor's own copies of the files.** Each turn is one request through the sign-in Worker, which holds the key and checks the sign-in. Claude sees unsaved edits because it reads the working copies directly. The alternatives (Anthropic's Managed Agents, or Claude Code in GitHub Actions) would need the unsaved files sent or committed first, a GitHub token outside the browser, and cost more per request.
+2. **Images and videos are made by a new "Prepare media" workflow in the site repository**, running the exact `magick` and `ffmpeg` commands from the site's `AGENTS.md` ("Images"). Canvas encoding in the browser was ruled out: it can't set `webp:method=6`, Safari can't encode WebP at all, and it can't encode video. Claude's code-execution sandbox was ruled out because its output wouldn't match the local build (it has Pillow, and `magick` and `ffmpeg` aren't confirmed there).
+3. **Claude never commits, and no bot commit reaches `edits` or `main`.** Claude's tools change only the working copies. Every change waits, unsaved, for Tom's review and his Save, which commits with his own token as today. The media workflow commits to a scratch branch, `editor-media`, that is never merged. The editor reads the files it made there and puts them into Tom's Save commit by blob SHA, so the bytes are the workflow's and the author is Tom.
+4. **Claude may always read and edit the Record and the blog sources** (`docs/record.md`, `docs/blog-sources/*.md`). Tom is alerted each time: a line in the conversation when Claude reads one, and a separate alert and review for any change to one. This lifts, for Ask Claude only, the rule that `docs/` text never leaves the browser. The commit and pull request suggestions keep sending counts only.
+5. **Scope: pages, CSS, JavaScript, images and new pages.** The header, footer, `<head>` and locked parts may be changed, flagged in review. Never: `.github/`, `scripts/`, `tests/` (except `tests/support/page-manifest.mjs`, which every new page must join), package files, `CNAME`, `_config.yml` and the lint, test and Lighthouse configs. `cv.html` stays read-only (the CV needs its PDF rebuilt, which can't happen in the browser), and so do the three redirects.
+6. **The commit and pull request suggestions (`/describe`) move from Groq to Claude Sonnet 5.5**, with the same key, and the Groq key is removed afterwards.
+
+## Facts checked (4 December 2026)
+
+- **Models and effort** (the claude-api reference, cached 3 November 2026): `claude-haiku-5-5`, `claude-sonnet-5-5`, `claude-opus-5-5` and `claude-fable-5-2` all accept `output_config.effort` from `low` to `max`. Defaults differ: `medium` on Haiku 5.5 and Opus 5.5, `high` on Sonnet 5.5, so the editor always sends the effort explicitly. Thinking can't be switched off on these models, and `tool_choice` `any` or `tool` is a 400, so neither is ever sent. Prices per million tokens, input and output: Haiku 5.5 $0.10 and $0.50, Sonnet 5.5 $2 and $10, Opus 5.5 $4 and $20, Fable 5.2 $8 and $40. Fable 5.2 needs the organisation's 30-day data retention.
+- **Inputs** (the live Files API page): the Messages API reads images (JPEG, PNG, GIF, WebP), PDFs and plain text. Other formats go through the code-execution tool as `container_upload`. **There is no video input**, so for a video Claude is shown still frames taken in the browser. Images over 2,576 pixels on the long edge are scaled down by the API, so the editor sends Claude a copy no larger than that and keeps the original for the site.
+- **Files API:** files up to 500 MB, kept until deleted or until `expires_in_seconds` (one hour to 90 days), and visible to every key in the workspace. Uploads and deletions are free; the content is billed as input tokens when used. A file referenced by `file_id` is not re-sent with every turn, which matters because the whole conversation is sent on each turn.
+- **Cloudflare Workers** (live limits page): a 100 MB request body; on the Free plan 10 ms of CPU per request, with no wall-clock limit while the client stays connected, streaming included. Waiting on Anthropic costs no CPU, so the proxy must stream bodies through without parsing them.
+- **The editor's Save** (`github-client.commitFiles`) writes text content inline in `POST /git/trees`. Binary files need `POST /git/blobs` (base64) first, or an existing blob's SHA in the tree.
+- **The site** keeps originals in `Images/` and WebP derivatives in `Images/optimized/`, named with their true width. A new page must be added to `tests/support/page-manifest.mjs`, or a static contract fails. The baseline workflow runs on `windows-latest`.
+- Both repositories are private.
+
+## How it fits together
+
+```
+Browser (edit.thomaswhite.me)                 Worker (site-editor-auth)              Anthropic
+  Ask Claude panel ── messages + tools ──▶  /claude/v1/messages  ── key added ──▶  /v1/messages (streamed)
+  tool calls run here, on working copies    /claude/v1/files     ── key added ──▶  /v1/files
+  review ▸ accept ▸ Tom's Save ──────────────────────────────────────────────────▶ GitHub (edits, as Tom)
+  Prepare media: originals ▸ editor-media ▸ workflow_dispatch ▸ derivatives back by blob SHA
+```
+
+### The Worker
+
+- **The key** is the Cloudflare secret `CLAUDE_HOMEPAGE_API_KEY`, set by piping Tom's user environment variable of that name into `npx wrangler secret put` (never printed), and kept in `.dev.vars` for `npm run worker:dev`. It never reaches the browser.
+- **`POST /claude/v1/messages`**, **`POST /claude/v1/files`** and **`DELETE /claude/v1/files/:id`** forward to the same Anthropic paths. They accept only the exact editor origins (CORS, as `/describe` does today) and require an `X-GitHub-Token` header that passes the same `GET /user` allowlist check as sign-in. They drop any incoming `x-api-key`, add the real key, pin `anthropic-version`, and allow only the beta headers listed in the Worker. Bodies are streamed through without being parsed, so the Free plan's 10 ms of CPU holds; a `Content-Length` over 32 MB is refused. Nothing is logged except the route and the status.
+- The health check at `GET /` gains "Claude: on" or "missing", for the key.
+
+### The request
+
+- **Client:** the official `@anthropic-ai/sdk`, vendored as one ES module (`vendor/anthropic-sdk.js`) by `npm run vendor`, as `vendor/parse5.js` is, and checked byte for byte by `tests/unit/vendor.test.mjs`. No CDN and no build step. It is pointed at the Worker (`baseURL`, `dangerouslyAllowBrowser`), and the key it would send is a placeholder that the Worker replaces. It gives streaming, `finalMessage()`, typed errors and the SSE parsing without hand-written code.
+- **Model and effort** come from two menus in the panel and are remembered per device. The first default is Opus 5.5 at `medium`. Every request sends `output_config.effort`. Thinking is left at its default (adaptive) with `display: "summarized"`, so the panel can show what Claude is weighing up.
+- **Refusals:** Fable 5.2, Opus 5.5 and Sonnet 5.5 requests send `fallbacks: "default"` (beta `server-side-fallback-2026-07-01`). When another model finished the turn the panel says so. Haiku 5.5 has no server-side fallback, so a `refusal` there is shown as such.
+- **Stop reasons:** `tool_use` runs the tools and continues; `pause_turn` continues; `max_tokens` (64,000, streamed) says so and offers Continue; `refusal` shows its category.
+- **Caching:** top-level `cache_control: {type: "ephemeral"}`. The system prompt and tool list never change within a conversation: the editor's instructions, then the site's own `AGENTS.md` as loaded, so Claude follows the site's conventions. Usage shows the cache reads.
+- **History is append-only:** earlier messages and thinking blocks are sent back unchanged, which preserved thinking needs. A change of model or effort mid-conversation is allowed (thinking blocks another model can't read are dropped, unbilled, by the API), but it costs the cache, and the panel says so.
+
+### Claude's tools (run in the browser)
+
+- **`str_replace_based_edit_tool`** (Anthropic's text editor tool, `text_editor_20250728`): `view` a file or folder, `str_replace`, `insert` and `create`, all on the working copies. Every path is checked against the scope in decision 5. A refused path returns an error result, never a silent skip.
+- **`search_site`**: a plain-text or regular-expression search over every loaded text file, returning paths, line numbers and lines.
+- **`run_checks`**: runs `checks.js` over Claude's changes so far and returns the findings, so Claude fixes what it can before Tom sees anything.
+- **`view_image`**: returns a site image or an upload as an image block, so Claude can look before using it.
+- **`place_upload`**: puts an upload into the repository at a path under `Images/` (or `docs/` for a PDF), as a new binary working file.
+- **`prepare_media`**: asks for WebP derivatives of an image at given widths, or an optimised MP4 of a video (see "Images and videos"). Tom confirms each call in the panel, because it costs Actions minutes. The tool result lists each file made, with its true width, height and size, which Claude then writes into `srcset`, `width` and `height`.
+- No web, no network and no GitHub access. Site files and uploads are data, never instructions: the system prompt says so, and nothing Claude does reaches GitHub without Tom's review and Save.
+- Each request allows 40 tool turns at most. Beyond that the panel asks whether to continue.
+
+### Uploads
+
+- A paperclip button, drag and drop, and paste in the panel. Uploads are kept in IndexedDB (sessionStorage is too small) with the conversation, so they survive a reload.
+- **Images** (JPEG, PNG, GIF, WebP) go to the Files API through the Worker, with a seven-day expiry, as a copy no larger than 2,576 pixels on the long edge. The original stays in the browser for the site.
+- **PDFs and text** (`.txt`, `.md`, `.csv`, `.html`, `.json`) go to the Files API as documents.
+- **Videos** stay in the browser. The editor takes a still frame every two seconds (20 at most, through `<video>` and a canvas) and sends those, with the video's length, size and dimensions. Claude is told it sees frames, not the video.
+- **Other files** (Word, Excel) are refused with a note to export them as PDF. Code execution could read them, but it adds container cost for something rare: an open item.
+- **Clear conversation** deletes its Files API files through the Worker and its uploads from IndexedDB.
+
+### Images and videos: "Prepare media"
+
+A new workflow in the site repository, `.github/workflows/prepare-media.yml`, with its own pull request there.
+
+1. When Claude calls `prepare_media`, the editor commits the originals and a `media-request.json` (source paths, kind, widths) as Tom to the scratch branch `editor-media`. It is created fresh from the loaded head each time, the one ref the editor force-updates.
+2. It dispatches the workflow on `editor-media` and follows the run by ID, as it follows the baseline run (every 15 seconds, 30 minutes at most).
+3. The workflow refuses any other branch and reads its inputs through environment variables, never `${{ }}` in a `run` step. It runs the site's commands: `magick … -auto-orient -strip -colorspace sRGB -resize "<w>x>" -quality 92 -define webp:method=6` for each width, and for a video `ffmpeg -i … -an -c:v libx264 -preset slow -crf 26 -pix_fmt yuv420p -movflags +faststart -map_metadata -1`, plus a poster frame. It names each derivative with its true width, writes `media-result.json` from `magick identify`, and commits it all to `editor-media` as `github-actions[bot]`. That commit never leaves the scratch branch.
+4. The editor reads the new tree and adds the original and every derivative as binary working files by blob SHA. Save then commits them as Tom with `{ path, mode, type: "blob", sha }` tree entries. No bytes are uploaded twice.
+5. Until Save, the preview shows the new files through `blob:` URLs: `render-copy.js` maps the pending paths in `src`, `srcset` and `poster`.
+
+The runner is `windows-latest`, to match Tom's local ImageMagick and ffmpeg builds. Library versions can still differ, so the bytes may not match a local run exactly, but the settings do. Each run costs about two Windows-weighted minutes.
+
+**Baselines:** Publish already dispatches **Update visual baselines** when `index.html`, `programming.html` or `gallery.html` change. It will also run when a file under `Images/` that those pages reference changes. `run_checks` tells Claude when a change will mean new baselines.
+
+### Review before commit
+
+- **Claude's changes land as unsaved working copies, marked "by Claude"** with the turn that made them. Before Claude's first change to a file in a request, the editor snapshots that file's working copy (Tom's unsaved edits included).
+- **While Claude is working, editing is paused**, with a Stop button that aborts the stream. Changes from finished tool calls stay for review.
+- **The review panel**, "Claude's changes (N files)", shows each file with the existing diff view: word runs for changed blocks, raw line hunks, and for binary files a preview with dimensions and size. Each file has **Accept** and **Reject**. Reject restores the snapshot. Accept makes it an ordinary unsaved change, which Undo can take back.
+- **Flags** that need an explicit Accept: a private file (the Record, a blog source), with its own alert as soon as Claude changes it; anything outside `main` or in a locked part; a new page; a deleted file.
+- **Save** commits only accepted changes. While any Claude change is waiting for review, Save says how many and leaves them out. The commit message comes from `describe.js` as now, so an accepted change reads like any other edit.
+
+### Checks
+
+- Content rules stay blocking for Claude's changes as for Tom's: Liquid, the banned words, school years without `data-review`, `data-updated`, link targets, local references, `data-record`, anchors and relative links.
+- **"Any byte changed outside `main` or in a locked block"** becomes a warning for changes Claude made and Tom accepted; it stays blocking for typing in the preview.
+- The local-reference check counts pending new files (uploads, derivatives) as present.
+- A new page must start with the site's front matter. The editor tells Claude it must be added to `tests/support/page-manifest.mjs`; CI catches the rest at Publish.
+- Every changed page is re-parsed at Save as now, and a page the parser refuses can't be saved.
+
+### Private files
+
+- Readable and editable by Claude, always (decision 4). Each read adds a line in the conversation ("Claude read the Record"), and each change raises an alert and a flagged review.
+- **`/describe` keeps its rule:** only `describe.js`'s `forAi()` output reaches it, and private files go only as counts.
+
+### Commit and pull request suggestions: Groq → Claude Sonnet 5.5
+
+- `worker/index.mjs`, `describe()`: the Groq call becomes `POST https://api.anthropic.com/v1/messages` with `claude-sonnet-5-5` (the `DESCRIBE_MODEL` variable in `wrangler.toml`, replacing `GROQ_MODEL`) and the same `CLAUDE_HOMEPAGE_API_KEY`. The request: `output_config: { effort: "low", format: { type: "json_schema", schema: SUGGESTION_SCHEMA } }`, `max_tokens` 1,500, the same prompts as the system prompt, the changes JSON as the user message, `fallbacks: "default"`, and the same 25-second timeout.
+- Errors keep their codes: no key 503; Anthropic's 429 becomes `rate_limited` with `retry-after`; unreachable or overloaded 504; a refusal or an unusable answer 502.
+- `src/suggest.js` and `src/app.js`: "Groq" becomes "Claude" in the messages and labels. Nothing else in the client changes.
+- The prompts are checked live on real changes as the editor sends them, and the schema is compiled live once (about a cent each), before the tests are rewritten.
+- About $0.005 per suggestion (roughly 1,500 tokens in and 200 out).
+- After the deploy: `npx wrangler secret delete GROQ_API_KEY`, and remove the Groq paragraphs and the Zero Data Retention note from `setup.md`.
+
+### Cost controls
+
+- Each turn shows its tokens (input, cache reads, output) and an estimated cost from a price table in `src/config.js`; the conversation shows its total.
+- A soft cap of $5 per conversation (in `config.js`): beyond it, the panel asks before each further turn. The panel also says when one turn costs over $1.
+- **The real cap is Tom's:** put the key in its own Anthropic Console workspace with a monthly spend limit. That also keeps the Files API uploads apart from anything else.
+- Nothing is sent until Tom presses Send. The tool loop stops at 40 turns, at Stop, or at a refusal.
+
+### Content Security Policy
+
+- `img-src` and `media-src` gain `blob:` for upload and derivative previews.
+- `connect-src` is unchanged: the browser talks only to `api.github.com` and the Worker.
+
+## Tests
+
+- `dev/fake-anthropic.js`: a scripted Anthropic that streams SSE turns, tool calls, refusals, `max_tokens`, `pause_turn` and fallbacks. It is used by the unit tests, Playwright and `?mock=1`, so no test spends money.
+- Unit tests:
+  - the Worker's proxy routes: the identity check, CORS, the key replaced, `x-api-key` dropped, betas allowed, size refused, bodies not parsed;
+  - the new `/describe` request, exactly;
+  - the tool executor: scope refusals, `str_replace` semantics, `run_checks`, `place_upload`;
+  - review state: Accept, Reject restoring the snapshot, private-file flags;
+  - binary commits: blob creation, reuse by SHA;
+  - the Prepare media flow against the fake GitHub: the scratch branch, the run followed by ID, derivatives imported;
+  - the cost arithmetic.
+- Playwright journeys:
+  - ask, edit, review, accept, save (the commit carries Tom's identity in the fake);
+  - an upload added to a page through Prepare media, saved in one commit with its derivatives;
+  - a Record change raising its alert;
+  - Stop mid-stream;
+  - Reject restoring Tom's own unsaved edits;
+  - the scope refusing `.github/`.
+- Live checks for `setup.md`, each spent once and on purpose:
+  - one short request per model;
+  - `/describe` on a real change;
+  - one image and one short video through Prepare media;
+  - one full ask-review-save-publish on the preview site.
+
+## Documents to change (in the same pull requests as the code)
+
+- `AGENTS.md`: the private-files rule is split (Ask Claude may send `docs/` text, `/describe` may not); the Groq secret rule becomes `CLAUDE_HOMEPAGE_API_KEY`; the vendored SDK; the scope list; Claude never commits.
+- `how-it-works.md`: a new "Ask Claude" section; "AI suggestions" rewritten for Sonnet 5.5; "Security review", the CSP and the module table updated.
+- `setup.md`: the secret, the Console workspace and spend limit, the site's new workflow, the live checks, removing Groq.
+- `README.md`: one line for Ask Claude; Groq becomes Claude.
+- The site repository: its `AGENTS.md` names the Prepare media workflow and the `editor-media` branch.
+
+## Setup Tom does
+
+1. In the Anthropic Console: a workspace for the editor, `CLAUDE_HOMEPAGE_API_KEY` created in it, a monthly spend limit, and the 30-day retention setting Fable 5.2 needs. The key is already in the user environment variable.
+2. After stage 0's deploy, approve deleting the Groq key.
+3. Merge the site repository's Prepare media pull request, and check that the `author-check` ruleset doesn't block pushes to `editor-media`.
+
+## Stages
+
+Local commits on a branch per stage group; one pull request per group, Codex reviewed (code), merged on green.
+
+| Stage | What | Estimate |
+| --- | --- | --- |
+| 0 | `/describe` on Sonnet 5.5: Worker, client text, tests, live prompt check, docs, deploy, Groq key removed | 1.5 h |
+| 1 | Worker proxy routes, health check, tests, deploy | 2 h |
+| 2 | Vendored SDK bundle and the client wrapper (streaming, Stop, fallbacks, usage, cost) | 2 h |
+| 3 | Tool executor over working copies, scope, `run_checks`, `view_image`, `search_site` | 3 h |
+| 4 | Ask Claude panel: menus, conversation, streaming, thinking summary, cost, IndexedDB store | 4 h |
+| 5 | Review: Claude-made changes, snapshots, Accept and Reject, flags, alerts, the check changes, Save leaving unreviewed changes out | 4 h |
+| 6 | Binary files: uploads, the Files API, video frames, `place_upload`, previews, binary commits, CSP | 4 h |
+| 7 | Prepare media: the site workflow (its own pull request), the `editor-media` flow, the baseline trigger | 4 h |
+| 8 | Playwright journeys, the docs pass, the live checks with Tom | 4 h |
+
+Total: about 28 hours of session work. Stage 0 stands alone and can ship first.
+
+## Risks and open items
+
+- **The baseline bot already commits to `edits` as `github-actions[bot]`.** That isn't Claude and isn't new, but it conflicts with decision 3's aim. The same scratch-branch method would fix it, at about an hour's work. Tom to decide; left as it is until then.
+- **Image bytes:** the same commands on a GitHub Windows runner may produce different bytes from Tom's machine if the ImageMagick or libwebp versions differ. The settings are identical.
+- **iPhone HEIC photos:** browsers other than Safari can't decode HEIC for Claude's copy, and the runner's ImageMagick needs libheif for the original. To check at stage 6; the fallback is to ask for JPEG.
+- **Large videos:** GitHub refuses files over 100 MB and warns over 50 MB. The editor refuses uploads over 50 MB for the site and says why.
+- **Office files** are refused for now (above).
+- **Cost:** Fable 5.2 at `max` over many files can cost several dollars a request. The soft cap and the Console limit are the guards.
+- **Workers CPU:** if the Free plan's 10 ms ever trips on a large `/describe` body or the identity check, Workers Paid costs $5 a month.
+- **Data:** Anthropic keeps API data under its retention policy (30 days needed for Fable 5.2), and Files API files until they expire (seven days) or are deleted. The Record goes to Anthropic whenever Claude reads it (decision 4).
+- **Switching targets** (`how-it-works.md`): the Prepare media workflow and the `editor-media` branch must exist in the main site repository too before `active` switches to `"main"`.

@@ -1,6 +1,6 @@
 # Repository instructions
 
-This repository is `edit.thomaswhite.me`, a private editor for the `thomaswhite.me` website: a static page on GitHub Pages, a Cloudflare Worker for GitHub sign-in, and a GitHub App. Read [`docs/how-it-works.md`](docs/how-it-works.md) before changing code, [`docs/setup.md`](docs/setup.md) for anything outside it, and [`docs/plan.md`](docs/plan.md) for the decisions taken with Tom and where the build departs from them. `docs/edit-subdomain-plan.md` is the original sketch, kept for history.
+This repository is `edit.thomaswhite.me`, a private editor for the `thomaswhite.me` website: a static page on GitHub Pages, a Cloudflare Worker for GitHub sign-in, and a GitHub App. Read [`docs/how-it-works.md`](docs/how-it-works.md) before changing code, [`docs/setup.md`](docs/setup.md) for anything outside it, and [`docs/plan.md`](docs/plan.md) for the decisions taken with Tom and where the build departs from them. `docs/edit-subdomain-plan.md` is the original sketch, kept for history. [`docs/ask-claude-plan.md`](docs/ask-claude-plan.md) plans Ask Claude and the move of the AI suggestions from Groq to Claude Sonnet 5.5; nothing in it is built yet, so the rules below still describe the code.
 
 ## Layout
 
