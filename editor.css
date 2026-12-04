@@ -418,6 +418,17 @@ h3 {
   color: var(--muted);
 }
 
+/* Changes by Claude waiting for review, and what needs a second look. */
+.file-badge--claude {
+  background: var(--forest);
+  color: var(--paper);
+}
+
+.file-badge--claude-flag {
+  background: var(--terracotta-light);
+  color: var(--terracotta-ink);
+}
+
 .stage {
   display: flex;
   flex-direction: column;
@@ -603,6 +614,50 @@ h3 {
   margin: 0;
   color: var(--muted);
   font-size: 0.8125rem;
+}
+
+.claude-review {
+  padding: 0.5rem 0.65rem;
+  border: 1px solid var(--gold);
+  border-radius: var(--radius-small);
+  background: var(--gold-light);
+}
+
+.claude-review[hidden] {
+  display: none;
+}
+
+.panel .claude-review h3 {
+  margin: 0 0 0.35rem;
+}
+
+.claude-review-list {
+  display: grid;
+  gap: 0.35rem;
+  max-height: 12rem;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.claude-review-file {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.3rem;
+}
+
+.claude-review-name {
+  flex: 1;
+  min-width: 6rem;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.claude-review-actions {
+  display: flex;
+  gap: 0.25rem;
 }
 
 .claude-log {

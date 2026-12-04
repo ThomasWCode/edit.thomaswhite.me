@@ -45,7 +45,11 @@ test("Ask Claude changes a page with its tools, shows the cost, and keeps the co
   await expect(page.locator(".claude-tool")).toHaveText(["Read index.html", "Changed index.html"]);
   await expect(page.locator(".claude-item--assistant .claude-text").last()).toHaveText("I changed one line of index.html.");
   await expect(frame(page).locator("p", { hasText: "Pick whatever sounds interesting." })).toBeVisible();
-  await expect(page.locator("#save-button")).toHaveText("Save (1)");
+  // The change waits for review, left out of Save.
+  await expect(page.locator(".claude-review h3")).toHaveText("Claude's changes (1 file)");
+  await expect(page.locator("#page-list .file-badge--claude")).toHaveCount(1);
+  await expect(page.locator("#save-button")).toHaveText("Save");
+  await expect(page.locator("#status-line")).toHaveText("Claude's changes to Home wait for your review in Ask Claude.");
   // Three responses of 100 input and 20 output tokens at Opus 5.5's prices.
   await expect(page.locator(".claude-total")).toHaveText("This conversation: $0.0024");
   await expect(page.locator(".claude-cost")).toHaveText("Opus 5.5, medium effort: $0.0024");
@@ -72,7 +76,68 @@ test("Ask Claude changes a page with its tools, shows the cost, and keeps the co
   await expect(page.locator(".claude-tool")).toHaveText(["Read index.html", "Changed index.html"]);
   await expect(page.locator(".claude-total")).toHaveText("This conversation: $0.0024");
   await expect(frame(page).locator("p", { hasText: "Pick whatever sounds interesting." })).toBeVisible();
-  expect(readFixture("index.html")).toContain(LINE);
+  await expect(page.locator(".claude-review h3")).toHaveText("Claude's changes (1 file)");
+});
+
+test("Claude's changes are reviewed: a page accepted and saved as Tom's edit, a new page and a private file rejected", async ({ page }) => {
+  const fake = await createFake();
+  const record = readFixture("docs/record.md");
+  const interests = record.split("\n").find((line) => line.startsWith("- Interests:"));
+  const edit = (id, input) => ({ type: "tool_use", id, name: "str_replace_based_edit_tool", input });
+  const anthropic = createFakeAnthropic({
+    turns: [
+      {
+        content: [
+          edit("toolu_1", { command: "str_replace", path: "index.html", old_str: LINE, new_str: "<p>Pick whatever sounds interesting.</p>" }),
+          edit("toolu_2", { command: "create", path: "talks.html", file_text: "---\nlayout: default\ntitle: Talks\n---\n<main><h1>Talks</h1></main>\n" }),
+          edit("toolu_3", { command: "str_replace", path: "docs/record.md", old_str: interests, new_str: `${interests} Chess.` }),
+        ],
+        stop_reason: "tool_use",
+      },
+      { content: [{ type: "text", text: "Three files changed." }], stop_reason: "end_turn" },
+    ],
+  });
+  await openEditor(page, fake, { beforeLoad: (page) => routeClaude(page, anthropic) });
+  await page.locator("#claude-button").click();
+  await send(page, "Tidy the intro, add a talks page and note chess in the Record.");
+
+  await expect(page.locator(".claude-review h3")).toHaveText("Claude's changes (3 files)");
+  await expect(page.locator(".claude-note", { hasText: "Claude changed docs/record.md, a private file." })).toBeVisible();
+  const row = (path) => page.locator(".claude-review-file").filter({ has: page.locator(`.claude-review-name[title="${path}"]`) });
+  await expect(row("talks.html").locator(".file-badge--claude-flag")).toHaveText("new page");
+  await expect(row("docs/record.md").locator(".file-badge--claude-flag")).toHaveText("private");
+  // A flagged file is accepted or rejected only from its review.
+  await expect(row("docs/record.md").locator("button")).toHaveText(["Review"]);
+  await expect(row("index.html").locator("button")).toHaveText(["Review", "Accept", "Reject"]);
+
+  // The new page: reviewed, then rejected, so it goes.
+  await row("talks.html").locator("button", { hasText: "Review" }).click();
+  const dialog = page.locator("#review-dialog");
+  await expect(dialog.locator(".notice--warning")).toContainText("tests/support/page-manifest.mjs");
+  await expect(dialog.locator(".hunk-row--add")).toContainText(["+ <main><h1>Talks</h1></main>"]);
+  await dialog.locator(".dialog-actions button", { hasText: "Reject (remove the file)" }).click();
+  await expect(page.locator(".claude-review h3")).toHaveText("Claude's changes (2 files)");
+  await expect(page.locator("#page-list .file-link-label", { hasText: "Talks" })).toHaveCount(0);
+
+  // Home accepted: an ordinary unsaved change, saved with the Record still waiting.
+  await row("index.html").locator("button", { hasText: "Accept" }).click();
+  await expect(page.locator("#save-button")).toHaveText("Save (1)");
+  await page.locator("#save-button").click();
+  await expect(page.locator("#save-dialog")).toContainText("Claude's changes to Record wait for your review, so they aren't in this save.");
+  await page.locator("#save-dialog .dialog-actions .button--primary").click();
+  await expect(page.locator("#save-dialog")).toBeHidden();
+  await expect(page.locator("#status-line")).toHaveText("Claude's changes to Record wait for your review in Ask Claude.");
+  const [tree] = fake.requests.filter((request) => request.method === "POST" && request.path === "/git/trees");
+  expect(tree.body.tree.map((file) => file.path)).toEqual(["index.html"]);
+  expect(tree.body.tree[0].content).toBe(readFixture("index.html").replace(LINE, "<p>Pick whatever sounds interesting.</p>"));
+
+  // The Record rejected: back as it was, nothing left to save or review.
+  await row("docs/record.md").locator("button", { hasText: "Review" }).click();
+  await expect(dialog.locator(".hunk-row--add")).toContainText([`+ ${interests} Chess.`]);
+  await dialog.locator(".dialog-actions button", { hasText: "Reject" }).click();
+  await expect(page.locator(".claude-review")).toBeHidden();
+  await expect(page.locator("#save-button")).toHaveText("Save");
+  await expect(page.locator("#record-list .file-badge")).toHaveCount(0);
 });
 
 test("a block is quoted from its toolbar into the next message, and a refused tool call says why", async ({ page }) => {

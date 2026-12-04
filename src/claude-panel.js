@@ -74,8 +74,9 @@ function writeSetting(storage, key, value) {
 // claudeWorkspace). getClient(): the SDK client, made on first use.
 // currentPath(): the file open in the editor. takeQuote(): the selection in
 // the open file as { path, what, text }, or null. setBusy(on): pauses editing
-// while Claude works. confirm(options): the editor's confirm dialog.
-export function createClaudePanel({ root, target, workspace, getClient, store, storage, currentPath, takeQuote, setBusy, onSignedOut, confirm, toast }) {
+// while Claude works. confirm(options): the editor's confirm dialog. review:
+// the element app.js keeps current with Claude's changes waiting for review.
+export function createClaudePanel({ root, target, workspace, getClient, store, storage, currentPath, takeQuote, setBusy, onSignedOut, confirm, toast, review = null }) {
   const runTool = createToolRunner({ workspace, target });
   let conversation = emptyConversation();
   let quotes = [];
@@ -129,6 +130,7 @@ export function createClaudePanel({ root, target, workspace, getClient, store, s
     ),
     h("div", { class: "claude-settings" }, h("label", { class: "claude-setting" }, "Model ", modelSelect), h("label", { class: "claude-setting" }, "Effort ", effortSelect)),
     total,
+    review,
     log,
     tray,
     input,
