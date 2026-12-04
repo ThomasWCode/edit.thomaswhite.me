@@ -10,12 +10,13 @@ const view = (path, id = "toolu_1") => ({ type: "tool_use", id, name: "str_repla
 
 // The Worker's /claude route, answered by the scripted Anthropic in
 // dev/fake-anthropic.js. Each answer arrives whole, not streamed in pieces.
+// The body goes on as bytes: an upload is multipart, with binary parts.
 async function routeClaude(page, anthropic) {
   await page.route(`${WORKER}/claude/**`, async (route) => {
     const request = route.request();
-    const cors = { "Access-Control-Allow-Origin": request.headers().origin || "*", "Access-Control-Allow-Headers": "*", "Access-Control-Allow-Methods": "POST, OPTIONS" };
+    const cors = { "Access-Control-Allow-Origin": request.headers().origin || "*", "Access-Control-Allow-Headers": "*", "Access-Control-Allow-Methods": "POST, DELETE, OPTIONS" };
     if (request.method() === "OPTIONS") return route.fulfill({ status: 204, headers: cors });
-    const response = await anthropic.fetch(request.url(), { method: "POST", headers: request.headers(), body: request.postData() });
+    const response = await anthropic.fetch(request.url(), { method: request.method(), headers: request.headers(), body: request.postDataBuffer() ?? undefined });
     return route.fulfill({ status: response.status, headers: { ...Object.fromEntries(response.headers), ...cors }, body: await response.text() });
   });
 }
@@ -314,6 +315,137 @@ test("a block is quoted from its toolbar into the next message, and a refused to
     text: "Quoted from index.html (a paragraph):\n<quote>\nPick whatever sounds a bit interesting.\n</quote>",
   });
   await expect(page.locator("#save-button")).toHaveText("Save");
+});
+
+test("an attached image is sent to Claude, placed by it, shown in the page, reviewed and saved as its exact bytes", async ({ page }) => {
+  const fake = await createFake();
+  const edit = (id, input) => ({ type: "tool_use", id, name: "str_replace_based_edit_tool", input });
+  const figure = '<img src="/Images/square.png" alt="A green square" width="40" height="30">';
+  const anthropic = createFakeAnthropic({
+    turns: [
+      {
+        content: [
+          { type: "tool_use", id: "toolu_1", name: "place_upload", input: { upload: "u1", path: "Images/square.png" } },
+          edit("toolu_2", { command: "str_replace", path: "index.html", old_str: LINE, new_str: `${LINE}\n${figure}` }),
+        ],
+        stop_reason: "tool_use",
+      },
+      { content: [{ type: "text", text: "Placed the square under the intro." }], stop_reason: "end_turn" },
+    ],
+  });
+  await openEditor(page, fake, { beforeLoad: (page) => routeClaude(page, anthropic) });
+  // A real 40×30 PNG, drawn by the browser.
+  const dataUrl = await page.evaluate(() => {
+    const canvas = document.createElement("canvas");
+    Object.assign(canvas, { width: 40, height: 30 });
+    const context = canvas.getContext("2d");
+    context.fillStyle = "#214e3b";
+    context.fillRect(0, 0, 40, 30);
+    return canvas.toDataURL("image/png");
+  });
+  const png = Buffer.from(dataUrl.split(",")[1], "base64");
+
+  await page.locator("#claude-button").click();
+  await page.locator(".claude-picker").setInputFiles({ name: "square.png", mimeType: "image/png", buffer: png });
+  await expect(page.locator(".claude-attach-chip")).toContainText("square.png");
+  await send(page, "Put this square under the intro.");
+  await expect(page.locator(".claude-item--assistant .claude-text").last()).toHaveText("Placed the square under the intro.");
+  await expect(page.locator(".claude-attach-chip")).toHaveCount(0);
+  await expect(page.locator(".claude-upload")).toHaveText(["u1: square.png"]);
+
+  // Sent through the Files API, then named and shown to Claude in Tom's message.
+  const [uploaded] = anthropic.requests.filter((request) => request.path.endsWith("/v1/files"));
+  expect(uploaded.method).toBe("POST");
+  const first = anthropic.requests.find((request) => request.body);
+  expect(first.body.messages[0].content.slice(0, 2)).toEqual([
+    { type: "text", text: "Upload u1: square.png (image/png, 1 KB, 40×30)." },
+    { type: "image", source: { type: "file", file_id: "file_fake1" } },
+  ]);
+  expect(first.body.tools.map((tool) => tool.name)).toContain("place_upload");
+
+  // The page shows the placed file from its bytes, before it is on the site.
+  const image = frame(page).locator('img[alt="A green square"]');
+  await expect(image).toHaveAttribute("src", /^blob:/);
+  await expect.poll(() => image.evaluate((element) => element.naturalWidth)).toBe(40);
+
+  // Reviewed: a new file is accepted only from its review, which shows it.
+  const row = (path) => page.locator(".claude-review-file").filter({ has: page.locator(`.claude-review-name[title="${path}"]`) });
+  await expect(row("Images/square.png").locator(".file-badge--claude-flag")).toHaveText("new file");
+  await row("Images/square.png").locator("button", { hasText: "Review" }).click();
+  const dialog = page.locator("#review-dialog");
+  await expect(dialog.locator(".binary-media")).toBeVisible();
+  await dialog.locator(".dialog-actions button", { hasText: "Accept" }).click();
+  await row("index.html").locator("button", { hasText: "Accept" }).click();
+  await expect(page.locator(".claude-review")).toBeHidden();
+
+  await page.locator("#save-button").click();
+  const save = page.locator("#save-dialog");
+  await expect(save.locator(".dialog-actions .button--primary")).toHaveText("Save 2 files");
+  await save.locator(".dialog-actions .button--primary").click();
+  await expect(save).toBeHidden();
+  await expect(page.locator("#save-button")).toHaveText("Save");
+  await expect(page.locator("#status-line")).not.toHaveText("Working on GitHub…");
+  expect(Buffer.from(fake.fileAt("edits", "Images/square.png"))).toEqual(png);
+  expect(fake.fileAt("edits", "index.html")).toContain(figure);
+  // Still shown from its bytes: the site has it only once published.
+  await expect(image).toHaveAttribute("src", /^blob:/);
+});
+
+// The keys of one of the file store's object stores (src/file-store.js).
+const fileStoreKeys = (page, name) =>
+  page.evaluate(
+    (name) =>
+      new Promise((resolve) => {
+        const request = globalThis.indexedDB.open("siteEditor.files", 1);
+        request.onsuccess = () => {
+          const keys = request.result.transaction(name).objectStore(name).getAllKeys();
+          keys.onsuccess = () => resolve(keys.result.map(String));
+        };
+      }),
+    name,
+  );
+
+test("a placed file outlives a reload, Reject removes its bytes, and New conversation deletes the upload", async ({ page }) => {
+  const fake = await createFake();
+  const anthropic = createFakeAnthropic({
+    turns: [
+      { content: [{ type: "tool_use", id: "toolu_1", name: "place_upload", input: { upload: "u1", path: "Images/notes.png" } }], stop_reason: "tool_use" },
+      { content: [{ type: "text", text: "Placed it." }], stop_reason: "end_turn" },
+    ],
+  });
+  await openEditor(page, fake, { beforeLoad: (page) => routeClaude(page, anthropic) });
+  const dataUrl = await page.evaluate(() => {
+    const canvas = document.createElement("canvas");
+    Object.assign(canvas, { width: 20, height: 20 });
+    return canvas.toDataURL("image/png");
+  });
+  await page.locator("#claude-button").click();
+  await page.locator(".claude-picker").setInputFiles({ name: "notes.png", mimeType: "image/png", buffer: Buffer.from(dataUrl.split(",")[1], "base64") });
+  await send(page, "Place this as Images/notes.png.");
+  await expect(page.locator(".claude-item--assistant .claude-text").last()).toHaveText("Placed it.");
+  expect(await fileStoreKeys(page, "uploads")).toHaveLength(1);
+  expect(await fileStoreKeys(page, "working")).toEqual([expect.stringMatching(/:Images\/notes\.png$/)]);
+
+  // Over a reload the file still waits for review, its bytes still shown.
+  await page.reload();
+  await expect(page.locator(".claude-review h3")).toHaveText("Claude's changes (1 file)");
+  await page.locator("#other-list .file-link").click();
+  await expect(page.locator("#binary-view .binary-media")).toBeVisible();
+  await expect(page.locator("#binary-view")).toContainText("Images/notes.png: image/png");
+
+  // Rejected: the file and its bytes go.
+  const row = page.locator(".claude-review-file").filter({ has: page.locator('.claude-review-name[title="Images/notes.png"]') });
+  await row.locator("button", { hasText: "Review" }).click();
+  await page.locator("#review-dialog .dialog-actions button", { hasText: "Reject" }).click();
+  await expect(page.locator(".claude-review")).toBeHidden();
+  await expect(page.locator("#other-list .file-link")).toHaveCount(0);
+  await expect.poll(() => fileStoreKeys(page, "working")).toEqual([]);
+
+  // New conversation deletes the upload from Anthropic and from the browser.
+  await page.locator(".claude-actions button", { hasText: "New conversation" }).click();
+  await page.locator("#confirm-dialog .dialog-actions .button--primary").click();
+  await expect.poll(() => anthropic.requests.filter((request) => request.method === "DELETE").map((request) => request.path)).toEqual(["/claude/v1/files/file_fake1"]);
+  await expect.poll(() => fileStoreKeys(page, "uploads")).toEqual([]);
 });
 
 // A file's blob held back until `release()`, so a test can act while it loads.

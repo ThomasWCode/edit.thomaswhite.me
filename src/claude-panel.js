@@ -13,8 +13,10 @@ import { addUserTurn, MAX_TOOL_TURNS, runRequest } from "./claude-loop.js";
 import { DEFAULT_EFFORT, DEFAULT_MODEL, EFFORTS, formatDollars, MODELS, modelInfo } from "./claude-params.js";
 import { systemPrompt, toolLine, userContent } from "./claude-prompt.js";
 import { createToolRunner, TOOLS } from "./claude-tools.js";
+import { MAX_CONVERSATION_IMAGES } from "./claude-uploads.js";
 import { button, h } from "./dom.js";
 import { searchInWorker } from "./search-runner.js";
+import { checkUpload, prepareUpload } from "./upload-media.js";
 
 const MODEL_KEY = "siteEditor.claude.model";
 const EFFORT_KEY = "siteEditor.claude.effort";
@@ -30,16 +32,28 @@ const STOP_NOTES = {
 };
 // Stops after which Continue makes sense.
 const CONTINUABLE = new Set(["max_tokens", "turn_limit"]);
+// Uploads live a week on Anthropic's side. The history names them for good,
+// so a day before the first one expires the conversation closes: it can be
+// read, not continued (every later request would fail).
+const UPLOAD_EXPIRY_SECONDS = 7 * 24 * 60 * 60;
+const CLOSE_AFTER_MS = 6 * 24 * 60 * 60 * 1000;
+const ACCEPT = "image/png,image/jpeg,image/gif,image/webp,video/mp4,video/quicktime,video/webm,application/pdf,.txt,.md,.csv,.html,.htm,.json";
 
 const modelLabel = (id) => modelInfo(id)?.label ?? id;
 
 function emptyConversation() {
-  return { version: 1, system: null, messages: [], items: [], dollars: 0, unpriced: 0, lastStop: null };
+  return { version: 2, system: null, messages: [], items: [], dollars: 0, unpriced: 0, lastStop: null, uploads: [] };
 }
 
-function isConversation(value) {
-  return Boolean(value && value.version === 1 && Array.isArray(value.messages) && Array.isArray(value.items));
+// A stored conversation, a version 1 one (before uploads) brought up to 2.
+function asConversation(value) {
+  if (!value || !Array.isArray(value.messages) || !Array.isArray(value.items)) return null;
+  if (value.version === 1) return { ...value, version: 2, uploads: [] };
+  return value.version === 2 && Array.isArray(value.uploads) ? value : null;
 }
+
+// Images in the conversation's history: one per image, a video's frames.
+const imageCount = (uploads) => uploads.reduce((count, upload) => count + (upload.kind === "image" ? 1 : upload.kind === "video" ? upload.frames : 0), 0);
 
 // The API's own message when it gave one, else the error's.
 function errorText(error) {
@@ -78,12 +92,28 @@ function writeSetting(storage, key, value) {
 // while Claude works. canStart(): null, or why Claude can't start now (the
 // editor is saving or publishing). confirm(options): the editor's confirm
 // dialog. review: the element app.js keeps current with Claude's changes
-// waiting for review.
-export function createClaudePanel({ root, target, workspace, getClient, store, storage, currentPath, takeQuote, setBusy, canStart = () => null, onSignedOut, confirm, toast, review = null }) {
+// waiting for review. files: the upload store (file-store.js), or null for
+// no uploads.
+export function createClaudePanel({ root, target, workspace, getClient, store, storage, currentPath, takeQuote, setBusy, canStart = () => null, onSignedOut, confirm, toast, review = null, files = null, now = () => Date.now() }) {
+  // The tools see the uploads of this conversation; placing one gives app.js
+  // the original's bytes, kept in the file store.
+  const toolWorkspace = {
+    ...workspace,
+    upload: (id) => conversation.uploads.find((upload) => upload.id === id) ?? null,
+    async placeUpload(id, path) {
+      const upload = conversation.uploads.find((item) => item.id === id);
+      const kept = files && (await files.uploads.get(id));
+      if (!upload || !kept) throw new Error(`Upload ${id}'s file isn't kept in this browser any more.`);
+      const { mediaType, size, width = null, height = null, location = false } = upload;
+      await workspace.placeBinary(path, { blob: kept.blob, mediaType, size, width, height, location });
+    },
+  };
   // A search stops with Tom's Stop, as well as at its time budget.
-  const runTool = createToolRunner({ workspace, target, search: (files, query) => searchInWorker(files, query, { signal: running?.signal }) });
+  const runTool = createToolRunner({ workspace: toolWorkspace, target, search: (texts, query) => searchInWorker(texts, query, { signal: running?.signal }) });
   let conversation = emptyConversation();
   let quotes = [];
+  // Files Tom attached for his next message: [{ file, kind }].
+  let attached = [];
   let running = null;
   let live = null;
   let saveRefused = false;
@@ -120,7 +150,31 @@ export function createClaudePanel({ root, target, workspace, getClient, store, s
         sendMessage();
       }
     },
+    // A pasted image or file is attached, not pasted as text.
+    onPaste: (event) => {
+      if (!files || !event.clipboardData?.files.length) return;
+      event.preventDefault();
+      attach([...event.clipboardData.files]);
+    },
   });
+  const picker = h("input", { type: "file", multiple: true, accept: ACCEPT, hidden: true, class: "claude-picker", "aria-label": "Files for Claude" });
+  picker.addEventListener("change", () => {
+    attach([...picker.files]);
+    picker.value = "";
+  });
+  const attachButton = button("Attach", () => picker.click(), { small: true, title: "Attach images, videos, PDFs or text files to your next message (or drop or paste them here)" });
+  attachButton.hidden = !files;
+  const closedNote = h("p", { class: "notice notice--warning claude-closed", hidden: true }, "This conversation's uploads expire a week after they were sent, so it's closed: start a new conversation to carry on. Claude's changes stay in the files.");
+  if (files) {
+    root.addEventListener("dragover", (event) => {
+      if (event.dataTransfer?.types.includes("Files")) event.preventDefault();
+    });
+    root.addEventListener("drop", (event) => {
+      if (!event.dataTransfer?.files.length) return;
+      event.preventDefault();
+      attach([...event.dataTransfer.files]);
+    });
+  }
   const sendButton = button("Send", () => sendMessage(), { kind: "primary", small: true, title: "Send (Ctrl+Enter)" });
   const stopButton = button("Stop", () => running?.abort(), { small: true });
   const continueButton = button("Continue", () => carryOn(), { small: true });
@@ -138,16 +192,21 @@ export function createClaudePanel({ root, target, workspace, getClient, store, s
     total,
     review,
     log,
+    closedNote,
     tray,
     input,
-    h("div", { class: "button-row claude-actions" }, sendButton, stopButton, continueButton, quoteButton, newButton),
+    picker,
+    h("div", { class: "button-row claude-actions" }, sendButton, stopButton, continueButton, attachButton, quoteButton, newButton),
   );
 
   const ready = (async () => {
-    const stored = await store.load().catch(() => null);
-    if (isConversation(stored)) conversation = stored;
+    const stored = asConversation(await store.load().catch(() => null));
+    if (stored) conversation = stored;
     renderAll();
   })();
+
+  // Closed once its first upload is six days old (see CLOSE_AFTER_MS).
+  const isClosed = () => conversation.uploads.some((upload) => now() - upload.sentAt > CLOSE_AFTER_MS);
 
   // ---- Showing the conversation -------------------------------------------------
 
@@ -166,6 +225,7 @@ export function createClaudePanel({ root, target, workspace, getClient, store, s
           "div",
           { class: "claude-item claude-item--user" },
           (item.quotes || []).map((quote) => h("blockquote", { class: "claude-quote" }, h("span", { class: "claude-quote-source" }, `${quote.path}${quote.what ? ` (${quote.what})` : ""}`), snippet(quote.text, 240))),
+          item.uploads?.length ? h("ul", { class: "claude-uploads" }, item.uploads.map((upload) => h("li", { class: "claude-upload" }, `${upload.id}: ${upload.name}`))) : null,
           h("p", { class: "claude-text" }, item.text),
         ),
       };
@@ -229,9 +289,12 @@ export function createClaudePanel({ root, target, workspace, getClient, store, s
 
   function renderControls() {
     const busy = running !== null;
-    sendButton.disabled = busy;
+    const closed = isClosed();
+    closedNote.hidden = !closed;
+    sendButton.disabled = busy || closed;
+    attachButton.disabled = busy || closed;
     stopButton.hidden = !busy;
-    continueButton.hidden = busy || !CONTINUABLE.has(conversation.lastStop);
+    continueButton.hidden = busy || closed || !CONTINUABLE.has(conversation.lastStop);
     newButton.disabled = busy;
     modelSelect.disabled = busy;
     effortSelect.disabled = busy;
@@ -240,6 +303,17 @@ export function createClaudePanel({ root, target, workspace, getClient, store, s
 
   function renderTray() {
     tray.replaceChildren(
+      ...attached.map(({ file }, index) =>
+        h(
+          "li",
+          { class: "claude-quote-chip claude-attach-chip" },
+          h("span", {}, `${file.name} (${sizeText(file.size)})`),
+          button("×", () => {
+            attached.splice(index, 1);
+            renderTray();
+          }, { kind: "quiet", small: true, title: `Remove ${file.name}` }),
+        ),
+      ),
       ...quotes.map((quote, index) =>
         h(
           "li",
@@ -252,8 +326,10 @@ export function createClaudePanel({ root, target, workspace, getClient, store, s
         ),
       ),
     );
-    tray.hidden = !quotes.length;
+    tray.hidden = !quotes.length && !attached.length;
   }
+
+  const sizeText = (size) => (size >= 1024 * 1024 ? `${(size / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(size / 1024))} KB`);
 
   async function persist() {
     if (shutDown) return;
@@ -274,22 +350,84 @@ export function createClaudePanel({ root, target, workspace, getClient, store, s
   }
 
   async function sendMessage() {
-    if (running || shutDown || refusedStart()) return;
+    if (running || shutDown || isClosed() || refusedStart()) return;
     const text = input.value.trim();
     if (!text) {
-      toast(quotes.length ? "Say what Claude should do with the quote." : "Write what Claude should do first.", "warning");
+      toast(quotes.length || attached.length ? "Say what Claude should do with what you attached." : "Write what Claude should do first.", "warning");
       input.focus();
       return;
     }
     begin();
     await ready;
+    let uploads = [];
+    if (attached.length) {
+      try {
+        uploads = await sendUploads(attached, running.signal);
+      } catch (error) {
+        if (running.signal.aborted) note("Stopped before the message was sent. Your files are still attached.");
+        else if (isSignedOut(error)) {
+          note("You're signed out, so the files couldn't be sent. Sign in again, then send your message again.", "error");
+          onSignedOut();
+        } else note(`The files couldn't be sent, so neither was the message: ${errorText(error)}`, "error");
+        release();
+        return;
+      }
+    }
     if (conversation.system === null) conversation.system = systemPrompt({ siteAgents: await readSiteAgents() });
-    conversation.messages = addUserTurn(conversation.messages, userContent({ text, openPath: currentPath(), quotes }));
-    addItem({ type: "user", text, quotes });
+    conversation.messages = addUserTurn(conversation.messages, userContent({ text, openPath: currentPath(), quotes, uploads }));
+    conversation.uploads.push(...uploads);
+    addItem({ type: "user", text, quotes, uploads: uploads.map(({ id, name }) => ({ id, name })) });
     input.value = "";
     quotes = [];
+    attached = [];
     renderTray();
     await run();
+  }
+
+  // Each attached file as Claude will see it, sent to the Files API through
+  // the Worker. All or nothing: if one fails, the files already sent are
+  // deleted, and Tom's message waits with its attachments.
+  async function sendUploads(list, signal) {
+    const prepared = [];
+    for (const { file, kind } of list) prepared.push({ ...(await prepareUpload(file, kind)), file });
+    const images = imageCount(conversation.uploads) + imageCount(prepared.map(({ meta }) => meta));
+    if (images > MAX_CONVERSATION_IMAGES) {
+      throw new Error(`that would make ${images} images in this conversation (video frames count), over the ${MAX_CONVERSATION_IMAGES} it can hold. Start a new conversation for these.`);
+    }
+    const client = await getClient();
+    const sentIds = [];
+    try {
+      const uploads = [];
+      for (const [index, { meta, sends, text, file }] of prepared.entries()) {
+        const fileIds = [];
+        for (const { blob, name } of sends) {
+          const sent = await client.files.upload({ file: new File([blob], name, { type: blob.type || meta.mediaType }), expires_in_seconds: UPLOAD_EXPIRY_SECONDS }, { signal });
+          sentIds.push(sent.id);
+          fileIds.push(sent.id);
+        }
+        const id = `u${conversation.uploads.length + index + 1}`;
+        uploads.push({ id, ...meta, fileIds, sentAt: now(), ...(text === null ? {} : { text }) });
+        // The original, for place_upload; kept for this tab only if refused.
+        await files.uploads.put(id, { blob: file });
+      }
+      return uploads;
+    } catch (error) {
+      for (const id of sentIds) client.files.delete(id).catch(() => {});
+      throw error;
+    }
+  }
+
+  // Checks each file as it is attached, so one Claude can't read is refused at once.
+  async function attach(list) {
+    if (!files || running || isClosed()) return;
+    for (const file of list) {
+      const kind = await checkUpload(file);
+      if (kind.kind === "refused") toast(kind.reason, "warning");
+      else attached.push({ file, kind });
+    }
+    renderTray();
+    setOpen(true);
+    input.focus();
   }
 
   async function carryOn() {
@@ -318,6 +456,14 @@ export function createClaudePanel({ root, target, workspace, getClient, store, s
     running = new AbortController();
     renderControls();
     setBusy(true);
+  }
+
+  // Lets the panel go again after begin(), whatever happened.
+  function release() {
+    live = null;
+    running = null;
+    setBusy(false);
+    renderControls();
   }
 
   // Runs the request begin() claimed, and always lets the panel go again.
@@ -384,10 +530,7 @@ export function createClaudePanel({ root, target, workspace, getClient, store, s
       const extra = `${unpriced ? `, and ${unpriced} unpriced` : ""}${result.stopped === "stopped" ? " (the stopped answer isn't counted)" : ""}`;
       addItem({ type: "cost", text: `${modelLabel(model)}, ${EFFORT_LABELS[effort].toLowerCase()} effort: ${formatDollars(dollars)}${extra}` });
     } finally {
-      live = null;
-      running = null;
-      setBusy(false);
-      renderControls();
+      release();
       await persist();
     }
   }
@@ -417,15 +560,33 @@ export function createClaudePanel({ root, target, workspace, getClient, store, s
     if (conversation.items.length) {
       const confirmed = await confirm({
         title: "Start a new conversation?",
-        message: "This conversation and its running cost are cleared. Changes Claude made stay in the files for you to review.",
+        message: "This conversation, its uploads and its running cost are cleared. Changes Claude made stay in the files for you to review.",
         confirm: "New conversation",
       });
       if (!confirmed) return;
     }
+    const uploads = conversation.uploads;
     conversation = emptyConversation();
     await store.clear();
     renderAll();
     input.focus();
+    await forgetUploads(uploads);
+  }
+
+  // Deletes uploads from Anthropic and from this browser. A file the Files API
+  // can't delete now (signed out, offline) still expires after a week.
+  async function forgetUploads(uploads) {
+    if (!uploads.length) return;
+    let client = null;
+    try {
+      client = await getClient();
+    } catch {
+      // Left to expire.
+    }
+    for (const upload of uploads) {
+      for (const id of upload.fileIds) await client?.files.delete(id).catch(() => {});
+      await files?.uploads.remove(upload.id);
+    }
   }
 
   // ---- Quotes -----------------------------------------------------------------

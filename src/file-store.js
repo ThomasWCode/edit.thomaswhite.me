@@ -2,18 +2,22 @@
 // text only, and too little): Tom's uploads to a conversation, and the binary
 // working files place_upload makes, until they are saved, rejected or
 // discarded. Its own database, so the conversation's (claude-store.js) never
-// needs an upgrade. Keys are per target repository. Where IndexedDB is
-// unavailable, both last as long as the tab.
+// needs an upgrade. Where IndexedDB is unavailable, both last as long as the tab.
 //
-// uploads: { id, name, kind, mediaType, size, width, height, duration,
-//   location, blob (the original), sent, frames, fileIds }
-// working: { path, blob, mediaType, size, width, height, location }
+// uploads, per target repository (as the conversation is): { blob }, the
+//   original, by upload id.
+// working, per target and per tab (as the working copies in sessionStorage
+//   are): { blob, mediaType, size, width, height, location, at } by path.
+//   sweep() drops this tab's files no working copy names any more, and any
+//   tab's older than a month (a tab closed with them unsaved).
 
 const DATABASE = "siteEditor.files";
 const STORES = ["uploads", "working"];
+const ABANDONED_MS = 30 * 24 * 60 * 60 * 1000;
 
-export function createFileStore({ indexedDB = globalThis.indexedDB, target }) {
-  const prefix = `${target.owner}/${target.repo}:`;
+export function createFileStore({ indexedDB = globalThis.indexedDB, target, tab, now = () => Date.now() }) {
+  const repo = `${target.owner}/${target.repo}:`;
+  const prefixes = { uploads: repo, working: `${repo}${tab}:` };
   const memory = { uploads: new Map(), working: new Map() };
   let opening = null;
 
@@ -53,18 +57,8 @@ export function createFileStore({ indexedDB = globalThis.indexedDB, target }) {
     });
   }
 
-  // Every key of this target in a store, without the prefix.
-  async function keys(name) {
-    try {
-      const all = await run(name, "readonly", (store) => store.getAllKeys());
-      if (all) return all.filter((key) => key.startsWith(prefix)).map((key) => key.slice(prefix.length));
-    } catch {
-      // Fall back to what this tab holds.
-    }
-    return [...memory[name].keys()];
-  }
-
   function part(name) {
+    const prefix = prefixes[name];
     return {
       async get(key) {
         try {
@@ -77,9 +71,10 @@ export function createFileStore({ indexedDB = globalThis.indexedDB, target }) {
       },
       // False when IndexedDB refused it (full, or unavailable): kept for the tab only.
       async put(key, value) {
-        memory[name].set(key, value);
+        const record = { ...value, at: now() };
+        memory[name].set(key, record);
         try {
-          await run(name, "readwrite", (store) => store.put(value, prefix + key));
+          await run(name, "readwrite", (store) => store.put(record, prefix + key));
           return Boolean(await open());
         } catch {
           return false;
@@ -93,17 +88,47 @@ export function createFileStore({ indexedDB = globalThis.indexedDB, target }) {
           // Nothing kept to remove.
         }
       },
-      keys: () => keys(name),
+      // Every key of this part, without its prefix.
+      async keys() {
+        try {
+          const all = await run(name, "readonly", (store) => store.getAllKeys());
+          if (all) return all.filter((key) => key.startsWith(prefix)).map((key) => key.slice(prefix.length));
+        } catch {
+          // Fall back to what this tab holds.
+        }
+        return [...memory[name].keys()];
+      },
     };
   }
 
-  const store = { uploads: part("uploads"), working: part("working") };
-  // Sign out: everything of this target goes.
-  store.clear = async () => {
-    for (const name of STORES) {
-      for (const key of await keys(name)) await store[name].remove(key);
-      memory[name].clear();
-    }
+  const uploads = part("uploads");
+  const working = part("working");
+
+  return {
+    uploads,
+    working,
+    // Sign out: the conversation's uploads go; placed files stay, as the
+    // unsaved edits that name them do.
+    async clearUploads() {
+      for (const key of await uploads.keys()) await uploads.remove(key);
+    },
+    // Placed files nothing will save: see the top of this file.
+    async sweep(keep) {
+      for (const path of await working.keys()) if (!keep.has(path)) await working.remove(path);
+      try {
+        await run("working", "readwrite", (store) => {
+          const request = store.openCursor();
+          request.onsuccess = () => {
+            const cursor = request.result;
+            if (!cursor) return;
+            if (String(cursor.key).startsWith(repo) && !String(cursor.key).startsWith(prefixes.working) && now() - (cursor.value?.at ?? 0) > ABANDONED_MS) cursor.delete();
+            cursor.continue();
+          };
+          return request;
+        });
+      } catch {
+        // Tried again at the next start.
+      }
+    },
   };
-  return store;
 }

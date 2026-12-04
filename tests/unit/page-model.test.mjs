@@ -216,6 +216,44 @@ test("nothing outside main is keyed, and only editable blocks and images get tab
   assert.doesNotMatch(readOnly, /data-edit-role|tabindex="0"/, "a read-only page gets keys but no roles");
 });
 
+test("the render copy points each address of a file not yet on the site at its blob: URL, and leaves the rest", () => {
+  const source = [
+    "<!doctype html><html><head><title>T</title><script src=\"/Images/new.jpg\"></script></head><body><main>",
+    '<img src="/Images/new.jpg" alt="a">',
+    '<img src="Images/new.jpg" srcset="/Images/new.jpg 2x, /Images/old.jpg 3x" alt="b">',
+    '<img src="https://new.thomaswhite.me/Images/new%20one.jpg" alt="c">',
+    '<video poster="/Images/new.jpg" src="https://example.com/Images/new.jpg"></video>',
+    '<img src="/Images/old.jpg" alt="d">',
+    "</main></body></html>",
+  ].join("");
+  const model = buildPageModel(source, { path: "index.html" });
+  const localFiles = new Map([
+    ["Images/new.jpg", "blob:http://127.0.0.1:4174/1"],
+    ["Images/new one.jpg", "blob:http://127.0.0.1:4174/2"],
+  ]);
+  const copy = parse(renderCopy(model, { ...ORIGINS, localFiles }));
+  const attributes = [];
+  const walk = (node) => {
+    for (const child of node.childNodes || []) {
+      if (typeof child.tagName !== "string") continue;
+      if (["img", "video"].includes(child.tagName)) {
+        attributes.push(Object.fromEntries(child.attrs.filter((item) => ["src", "srcset", "poster"].includes(item.name)).map((item) => [item.name, item.value])));
+      }
+      walk(child);
+    }
+  };
+  walk(copy);
+  assert.deepEqual(attributes, [
+    { src: "blob:http://127.0.0.1:4174/1" },
+    { src: "blob:http://127.0.0.1:4174/1", srcset: "blob:http://127.0.0.1:4174/1 2x, /Images/old.jpg 3x" },
+    { src: "blob:http://127.0.0.1:4174/2" },
+    { poster: "blob:http://127.0.0.1:4174/1", src: "https://example.com/Images/new.jpg" },
+    { src: "/Images/old.jpg" },
+  ]);
+  // Without local files, nothing changes.
+  assert.equal(renderCopy(model, ORIGINS), renderCopy(model, { ...ORIGINS, localFiles: new Map() }));
+});
+
 test("front matter is blanked in place, so offsets are file offsets", () => {
   const source = readFixture("index.html");
   const model = loadModel("index.html");

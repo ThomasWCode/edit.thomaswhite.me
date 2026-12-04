@@ -10,7 +10,9 @@
 //   of the <base>;
 // - every element under main gets data-edit-key, and blocks, drafts, links,
 //   images and locked parts get data-edit-role; editable blocks and images get
-//   tabindex="0" so they can be reached from the keyboard.
+//   tabindex="0" so they can be reached from the keyboard;
+// - a src, poster or srcset naming a file not yet on the site (one Claude
+//   placed, waiting to be saved) points at its blob: URL in `localFiles`.
 
 import { hasAttribute, isElement } from "./page-model.js";
 import { applySplices, escapeAttribute } from "./splice.js";
@@ -31,8 +33,50 @@ function findElement(root, tagName) {
 
 export const FRAME_CSP = "script-src 'none'; form-action 'none'";
 
-export function renderCopy(model, { assetsOrigin, editorOrigin }) {
+const MEDIA_ATTRIBUTES = ["src", "poster", "srcset"];
+
+// The site path an address loads in the frame (its <base> is the site's
+// root), or null for one elsewhere.
+function sitePath(value, assetsOrigin) {
+  try {
+    const url = new URL(value.trim(), `${assetsOrigin}/`);
+    return url.origin === new URL(assetsOrigin).origin ? decodeURIComponent(url.pathname.slice(1)) : null;
+  } catch {
+    return null;
+  }
+}
+
+// An attribute's value with each address of a local file swapped for its
+// blob: URL, or null when it names none.
+function localValue(name, value, localFiles, assetsOrigin) {
+  const swap = (address) => localFiles.get(sitePath(address, assetsOrigin)) ?? null;
+  if (name !== "srcset") return swap(value);
+  let changed = false;
+  const candidates = value.split(",").map((candidate) => {
+    const [address, ...descriptor] = candidate.trim().split(/\s+/);
+    const url = address ? swap(address) : null;
+    if (!url) return candidate.trim();
+    changed = true;
+    return [url, ...descriptor].join(" ");
+  });
+  return changed ? candidates.join(", ") : null;
+}
+
+export function renderCopy(model, { assetsOrigin, editorOrigin, localFiles = new Map() }) {
   const splices = [];
+  const pointLocal = (node) => {
+    for (const child of node.childNodes || []) {
+      if (!isElement(child) || REMOVED(child)) continue;
+      const locations = child.sourceCodeLocation?.attrs;
+      for (const { name, value } of child.attrs || []) {
+        if (!MEDIA_ATTRIBUTES.includes(name) || !locations?.[name]) continue;
+        const local = localValue(name, value, localFiles, assetsOrigin);
+        if (local) splices.push({ start: locations[name].startOffset, end: locations[name].endOffset, text: `${name}="${escapeAttribute(local)}"` });
+      }
+      pointLocal(child);
+    }
+  };
+  if (localFiles.size) pointLocal(model.document);
   const removeAll = (node) => {
     for (const child of node.childNodes || []) {
       if (!isElement(child)) continue;
