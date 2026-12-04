@@ -9,15 +9,18 @@
 // working, per target and per tab (as the working copies in sessionStorage
 //   are): { blob, mediaType, size, width, height, location, at } by path.
 //   sweep() drops this tab's files no working copy names any more, and any
-//   tab's older than a month (a tab closed with them unsaved).
+//   tab's older than a month (a tab closed with them unsaved). A duplicated
+//   tab (editor.js's claimTab) starts with a copy of the files of the tab it
+//   came from, under its own id, as its working copies start as theirs.
 
 const DATABASE = "siteEditor.files";
 const STORES = ["uploads", "working"];
 const ABANDONED_MS = 30 * 24 * 60 * 60 * 1000;
 
+// tab: this tab's id, or a promise of { id, copyOf } (copyOf: the tab whose
+// files to start with).
 export function createFileStore({ indexedDB = globalThis.indexedDB, target, tab, now = () => Date.now() }) {
   const repo = `${target.owner}/${target.repo}:`;
-  const prefixes = { uploads: repo, working: `${repo}${tab}:` };
   const memory = { uploads: new Map(), working: new Map() };
   let opening = null;
 
@@ -57,10 +60,34 @@ export function createFileStore({ indexedDB = globalThis.indexedDB, target, tab,
     });
   }
 
+  // A duplicated tab's copy of the files it came with; nothing else of this
+  // store is used until it is made.
+  const claimed = Promise.resolve(typeof tab === "string" ? { id: tab } : tab).then(async ({ id, copyOf }) => {
+    const prefix = `${repo}${id}:`;
+    if (copyOf) {
+      const from = `${repo}${copyOf}:`;
+      try {
+        await run("working", "readwrite", (store) => {
+          const request = store.openCursor();
+          request.onsuccess = () => {
+            const cursor = request.result;
+            if (!cursor) return;
+            if (String(cursor.key).startsWith(from)) store.put(cursor.value, prefix + String(cursor.key).slice(from.length));
+            cursor.continue();
+          };
+          return request;
+        });
+      } catch {
+        // The files show as not kept, and can be discarded.
+      }
+    }
+    return { uploads: repo, working: prefix };
+  });
+
   function part(name) {
-    const prefix = prefixes[name];
     return {
       async get(key) {
+        const prefix = (await claimed)[name];
         try {
           const found = await run(name, "readonly", (store) => store.get(prefix + key));
           if (found !== undefined) return found;
@@ -71,6 +98,7 @@ export function createFileStore({ indexedDB = globalThis.indexedDB, target, tab,
       },
       // False when IndexedDB refused it (full, or unavailable): kept for the tab only.
       async put(key, value) {
+        const prefix = (await claimed)[name];
         const record = { ...value, at: now() };
         memory[name].set(key, record);
         try {
@@ -81,6 +109,7 @@ export function createFileStore({ indexedDB = globalThis.indexedDB, target, tab,
         }
       },
       async remove(key) {
+        const prefix = (await claimed)[name];
         memory[name].delete(key);
         try {
           await run(name, "readwrite", (store) => store.delete(prefix + key));
@@ -90,6 +119,7 @@ export function createFileStore({ indexedDB = globalThis.indexedDB, target, tab,
       },
       // Every key of this part, without its prefix.
       async keys() {
+        const prefix = (await claimed)[name];
         try {
           const all = await run(name, "readonly", (store) => store.getAllKeys());
           if (all) return all.filter((key) => key.startsWith(prefix)).map((key) => key.slice(prefix.length));
@@ -114,6 +144,7 @@ export function createFileStore({ indexedDB = globalThis.indexedDB, target, tab,
     },
     // Placed files nothing will save: see the top of this file.
     async sweep(keep) {
+      const prefixes = await claimed;
       for (const path of await working.keys()) if (!keep.has(path)) await working.remove(path);
       try {
         await run("working", "readwrite", (store) => {

@@ -52,6 +52,24 @@ function canvasBlob(source, width, height, type, quality) {
   return new Promise((resolve, reject) => canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error("The browser couldn't draw it."))), type, quality));
 }
 
+// The copy of an image view_image shows Claude: { blob, mediaType, width,
+// height, scaled }. As it is when its long edge is within IMAGE_LONG_EDGE (or
+// the browser can't read it: the API then says why); otherwise redrawn to fit,
+// as an upload's copy is, since the history keeps it for every later turn.
+export async function viewableImage(blob, mediaType) {
+  const bitmap = await createImageBitmap(blob).catch(() => null);
+  if (!bitmap) return { blob, mediaType, scaled: false };
+  try {
+    const { width, height } = bitmap;
+    if (Math.max(width, height) <= IMAGE_LONG_EDGE) return { blob, mediaType, width, height, scaled: false };
+    const size = fitWithin(width, height, IMAGE_LONG_EDGE);
+    const type = mediaType === "image/jpeg" ? "image/jpeg" : "image/png";
+    return { blob: await canvasBlob(bitmap, size.width, size.height, type, 0.9), mediaType: type, ...size, scaled: true };
+  } finally {
+    bitmap.close();
+  }
+}
+
 // What a file is, before anything is sent: { kind, mediaType } or
 // { kind: "refused", reason }. Reads the whole file only when it's text.
 export async function checkUpload(file) {

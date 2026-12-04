@@ -43,6 +43,33 @@ function tabId() {
   }
 }
 
+// This tab's id once it is its own: { id, copyOf }. Each tab holds a Web Lock
+// named for its id while it is open, so a duplicated tab finds its copied id
+// taken and takes a new one; copyOf is then the id whose placed files its
+// copied working copies name. A reload's lock goes with the page it replaces.
+async function claimTab() {
+  const id = tabId();
+  const locks = globalThis.navigator?.locks;
+  if (!locks) return { id };
+  // Resolves whether the lock was free; a lock taken is held until the page goes.
+  const hold = (name) =>
+    new Promise((resolve) => {
+      locks.request(name, { ifAvailable: true }, (lock) => {
+        resolve(Boolean(lock));
+        return lock ? new Promise(() => {}) : undefined;
+      });
+    }).catch(() => true);
+  if (await hold(`siteEditor.tab:${id}`)) return { id };
+  const own = crypto.randomUUID();
+  try {
+    sessionStorage.setItem("siteEditor.tab", own);
+  } catch {
+    // This page keeps the new id anyway.
+  }
+  await hold(`siteEditor.tab:${own}`);
+  return { id: own, copyOf: id };
+}
+
 // frame-ancestors cannot be set from a meta tag, so refuse to run inside a frame.
 function framed() {
   if (window.top === window.self) return false;
@@ -110,7 +137,7 @@ async function start() {
       return claudeClient;
     },
     store: createConversationStore({ target }),
-    files: createFileStore({ target, tab: tabId() }),
+    files: createFileStore({ target, tab: claimTab() }),
   };
   const client = createGitHubClient({ target, fetch: fetchImpl, getAccessToken: (options) => auth.getAccessToken(options) });
 

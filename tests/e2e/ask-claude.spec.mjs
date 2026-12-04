@@ -502,6 +502,117 @@ test("two tabs sharing a conversation keep each upload's own original, so Claude
   expect(await fileStoreKeys(page, "uploads")).toHaveLength(2);
 });
 
+test("a duplicated tab takes an id of its own: it starts with the placed files it was copied with, and never sweeps the other tab's", async ({ page, context }) => {
+  const fake = await createFake();
+  const anthropic = createFakeAnthropic({
+    turns: [
+      { content: [{ type: "tool_use", id: "toolu_1", name: "place_upload", input: { upload: "u1", path: "Images/kept.png" } }], stop_reason: "tool_use" },
+      { content: [{ type: "text", text: "Placed it." }], stop_reason: "end_turn" },
+    ],
+  });
+  await openEditor(page, fake, { beforeLoad: (page) => routeClaude(page, anthropic) });
+  await page.locator("#claude-button").click();
+  await page.locator(".claude-picker").setInputFiles({ name: "kept.png", mimeType: "image/png", buffer: await squarePng(page, 20) });
+  await send(page, "Place it as Images/kept.png.");
+  await expect(page.locator(".claude-item--assistant .claude-text").last()).toHaveText("Placed it.");
+  const id = await page.evaluate(() => globalThis.sessionStorage.getItem("siteEditor.tab"));
+  const kept = expect.stringMatching(new RegExp(`:${id}:Images/kept\\.png$`));
+  await expect.poll(() => fileStoreKeys(page, "working")).toEqual([kept]);
+
+  // A tab duplicated before the file was placed: the same id, no working
+  // copy naming it. Its start (and a reload) leaves the first tab's file be.
+  const early = await context.newPage();
+  await early.addInitScript((id) => {
+    if (globalThis.sessionStorage.getItem("test.seeded")) return;
+    globalThis.sessionStorage.setItem("siteEditor.tab", id);
+    globalThis.sessionStorage.setItem("test.seeded", "1");
+  }, id);
+  await openEditor(early, fake);
+  await early.reload();
+  await expect(frame(early).locator("h1")).toHaveText("Hi, I’m Tom.");
+  expect(await fileStoreKeys(page, "working")).toContainEqual(kept);
+  expect(await early.evaluate(() => globalThis.sessionStorage.getItem("siteEditor.tab"))).not.toBe(id);
+
+  // A tab duplicated after: all of its sessionStorage, so it has the file too,
+  // shown from bytes of its own.
+  const copied = await page.evaluate(() => Object.entries(globalThis.sessionStorage));
+  const late = await context.newPage();
+  await late.addInitScript((copied) => {
+    if (globalThis.sessionStorage.getItem("test.seeded")) return;
+    for (const [key, value] of copied) globalThis.sessionStorage.setItem(key, value);
+    globalThis.sessionStorage.setItem("test.seeded", "1");
+  }, copied);
+  await openEditor(late, fake);
+  const lateId = await late.evaluate(() => globalThis.sessionStorage.getItem("siteEditor.tab"));
+  expect(lateId).not.toBe(id);
+  await late.locator("#other-list .file-link").click();
+  await expect.poll(() => late.locator("#binary-view .binary-media").evaluate((element) => element.naturalWidth)).toBe(20);
+  await expect.poll(() => fileStoreKeys(page, "working")).toEqual(expect.arrayContaining([kept, expect.stringMatching(new RegExp(`:${lateId}:Images/kept\\.png$`))]));
+
+  // The first tab still has its file over a reload.
+  await page.reload();
+  await page.locator("#other-list .file-link").click();
+  await expect.poll(() => page.locator("#binary-view .binary-media").evaluate((element) => element.naturalWidth)).toBe(20);
+});
+
+test("view_image shows a placed image larger than Claude may see scaled down, as the history keeps it", async ({ page }) => {
+  const fake = await createFake();
+  const anthropic = createFakeAnthropic({
+    turns: [
+      { content: [{ type: "tool_use", id: "toolu_1", name: "place_upload", input: { upload: "u1", path: "Images/wide.png" } }], stop_reason: "tool_use" },
+      { content: [{ type: "tool_use", id: "toolu_2", name: "view_image", input: { path: "Images/wide.png" } }], stop_reason: "tool_use" },
+      { content: [{ type: "text", text: "Seen it." }], stop_reason: "end_turn" },
+    ],
+  });
+  await openEditor(page, fake, { beforeLoad: (page) => routeClaude(page, anthropic) });
+  const wide = Buffer.from(
+    (
+      await page.evaluate(() => {
+        const canvas = document.createElement("canvas");
+        Object.assign(canvas, { width: 3000, height: 20 });
+        return canvas.toDataURL("image/png");
+      })
+    ).split(",")[1],
+    "base64",
+  );
+  await page.locator("#claude-button").click();
+  await page.locator(".claude-picker").setInputFiles({ name: "wide.png", mimeType: "image/png", buffer: wide });
+  await send(page, "Place this and look at it.");
+  await expect(page.locator(".claude-item--assistant .claude-text").last()).toHaveText("Seen it.");
+  const looked = anthropic.requests.at(-1).body.messages.at(-1).content.find((block) => block.type === "tool_result");
+  expect(looked.content[0].text).toMatch(/, shown scaled down to 2576×17\)$/);
+  // A PNG's width and height are in its IHDR chunk, from byte 16.
+  const shown = Buffer.from(looked.content[1].source.data, "base64");
+  expect([shown.readUInt32BE(16), shown.readUInt32BE(20)]).toEqual([2576, 17]);
+  // The placed file itself keeps every pixel.
+  await page.locator("#other-list .file-link").click();
+  await expect.poll(() => page.locator("#binary-view .binary-media").evaluate((element) => element.naturalWidth)).toBe(3000);
+});
+
+test("a pasted picture is attached, but text copied with a picture of it (as Word and Excel copy) pastes as text", async ({ page }) => {
+  const fake = await createFake();
+  await openEditor(page, fake, { beforeLoad: (page) => routeClaude(page, createFakeAnthropic()) });
+  await page.locator("#claude-button").click();
+  const png = [...(await squarePng(page, 10))];
+  // Whether the box let the paste through as text (its default).
+  const paste = (text) =>
+    page.locator(".claude-input").evaluate(
+      (input, [png, text]) => {
+        const data = new DataTransfer();
+        if (text) data.setData("text/plain", text);
+        data.items.add(new globalThis.File([new Uint8Array(png)], "image.png", { type: "image/png" }));
+        const event = new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true });
+        input.dispatchEvent(event);
+        return !event.defaultPrevented;
+      },
+      [png, text],
+    );
+  expect(await paste("Quarterly results")).toBe(true);
+  await expect(page.locator(".claude-attach-chip")).toHaveCount(0);
+  expect(await paste(null)).toBe(false);
+  await expect(page.locator(".claude-attach-chip")).toContainText("image.png");
+});
+
 test("a placed file whose bytes weren't kept over a reload can be discarded, and stays gone", async ({ page }) => {
   const fake = await createFake();
   const path = "Images/lost.png";

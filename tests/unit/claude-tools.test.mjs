@@ -239,6 +239,22 @@ test("view_image returns the image as an image block; text tools point to it", a
   assert.match(asText.result.content, /use view_image/);
 });
 
+test("view_image says when it scaled an image down, and refuses once the conversation holds all the images it may", async () => {
+  const images = { "Images/wide.png": { mediaType: "image/png", data: "iVBORw==", bytes: 4096, width: 2576, height: 26, scaled: true } };
+  const base = workspace(SITE, { images, uploads: UPLOADS });
+  const scaled = await createToolRunner({ workspace: base, target, search })(call("view_image", { path: "Images/wide.png" }));
+  assert.equal(scaled.result.content[0].text, "Images/wide.png (4 KB, shown scaled down to 2576×26)");
+
+  const full = createToolRunner({ workspace: { ...base, imageRoom: () => 0 }, target, search });
+  for (const input of [{ path: "Images/wide.png" }, { upload: "u1" }]) {
+    const { result } = await full(call("view_image", input));
+    assert.equal(result.is_error, true);
+    assert.match(result.content, /as many images as a request may/);
+  }
+  const room = await createToolRunner({ workspace: { ...base, imageRoom: () => 1 }, target, search })(call("view_image", { upload: "u1" }));
+  assert.equal(room.result.is_error, undefined);
+});
+
 const UPLOADS = {
   u1: { id: "u1", name: "talk.jpg", kind: "image", mediaType: "image/jpeg", size: 3_250_000, width: 4032, height: 3024, location: true, fileIds: ["file_1"] },
   u2: { id: "u2", name: "clip.mp4", kind: "video", mediaType: "video/mp4", size: 2048, width: 1920, height: 1080, fileIds: [] },

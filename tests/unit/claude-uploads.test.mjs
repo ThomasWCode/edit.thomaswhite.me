@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { File } from "node:buffer";
 import { test } from "node:test";
-import { classifyUpload, fitWithin, frameTimes, hasLocation, placeRefusal, sniffType, uploadLine, videoHasLocation } from "../../src/claude-uploads.js";
+import { classifyUpload, fitWithin, frameTimes, hasLocation, imagesIn, placeRefusal, sniffType, uploadLine, videoHasLocation } from "../../src/claude-uploads.js";
 import { locationOf } from "../../src/upload-media.js";
 
 const bytes = (...parts) => Uint8Array.from(parts.flatMap((part) => (typeof part === "string" ? Array.from(part, (c) => c.charCodeAt(0)) : part)));
@@ -38,6 +38,20 @@ test("an upload's kind comes from its bytes, not its name", () => {
   assert.match(upload("slides.pdf", bytes("%PDF-1.7"), 31 * 1024 * 1024 + 1).reason, /over 31 MB/);
   assert.match(upload("long.txt", bytes("x"), 201 * 1024).reason, /over 200 KB/);
   assert.equal(upload("app.exe", bytes("MZ")).kind, "refused");
+});
+
+test("the images in a history are counted wherever they are: Tom's uploads, a video's frames, view_image's results", () => {
+  const image = (id) => ({ type: "image", source: { type: "file", file_id: id } });
+  const messages = [
+    { role: "user", content: [{ type: "text", text: "Upload u1" }, image("f1"), image("f2"), image("f3"), { type: "document", source: { type: "file", file_id: "f4" } }] },
+    { role: "assistant", content: [{ type: "tool_use", id: "t1", name: "view_image", input: { path: "Images/a.png" } }] },
+    { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: [{ type: "text", text: "Images/a.png (2 KB)" }, { type: "image", source: { type: "base64", media_type: "image/png", data: "iVBORw==" } }] }] },
+    { role: "user", content: [{ type: "tool_result", tool_use_id: "t2", content: "There is no file x.png.", is_error: true }] },
+    { role: "user", content: "Plain text." },
+  ];
+  assert.equal(imagesIn(messages), 4);
+  assert.equal(imagesIn([]), 0);
+  assert.equal(imagesIn(undefined), 0);
 });
 
 test("sizes fit the long edge without enlarging, and frames cover the video", () => {

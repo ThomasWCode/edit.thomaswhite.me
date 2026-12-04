@@ -44,6 +44,7 @@ import { createPreview } from "./preview.js";
 import { BusyError, createPublishFlow, SaveConflictError } from "./publish-flow.js";
 import { fallbackLabel, fileKind, isPublishedHtml, labelFromTitle, liveUrl, markdownFiles, movesBaselines, readOnlyReason, sortPages } from "./site-files.js";
 import { addAfter, removalInfo, removeBlock } from "./structure.js";
+import { viewableImage } from "./upload-media.js";
 import { createWorkingStore } from "./working-store.js";
 
 const POLL_MS = 30_000;
@@ -1013,18 +1014,23 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
 
   async function claudeReadImage(path) {
     const entry = entries.get(path);
+    let image = null;
     // A placed file's own bytes until it is saved; then GitHub's.
     if (entry && entry.kind === "binary") {
       const kept = await binaryOf(entry);
-      if (kept) {
-        const bytes = new Uint8Array(await kept.blob.arrayBuffer());
-        return { mediaType: entry.binary.mediaType, data: bytesToBase64(bytes), bytes: bytes.length };
-      }
-      if (entry.isNew) throw new Error(`${path}'s bytes weren't kept.`);
+      if (kept) image = { blob: kept.blob, mediaType: entry.binary.mediaType };
+      else if (entry.isNew) throw new Error(`${path}'s bytes weren't kept.`);
     }
-    const sha = flow.state.files.get(path);
-    if (!sha) throw new Error(`${path} isn't on GitHub yet.`);
-    return client.getBlobBase64(sha);
+    if (!image) {
+      const sha = flow.state.files.get(path);
+      if (!sha) throw new Error(`${path} isn't on GitHub yet.`);
+      const { data } = await client.getBlobBase64(sha);
+      image = { blob: new Blob([Uint8Array.from(atob(data), (char) => char.charCodeAt(0))]) };
+    }
+    // Scaled down past the size Claude may be shown (upload-media.js).
+    const shown = await viewableImage(image.blob, image.mediaType);
+    const bytes = new Uint8Array(await shown.blob.arrayBuffer());
+    return { mediaType: shown.mediaType, data: bytesToBase64(bytes), bytes: bytes.length, width: shown.width, height: shown.height, scaled: shown.scaled };
   }
 
   // ---- Binary working files (place_upload) ----------------------------------------

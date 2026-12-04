@@ -10,12 +10,15 @@
 //                         GitHub (cached by SHA); null when there's no such file; a
 //                         TypeError if it isn't UTF-8 (TextDecoder with fatal: true)
 //   writeText(path, text) a change by Claude, recorded for Tom's review
-//   readImage(path)       { mediaType, data (base64), bytes } of a site image
+//   readImage(path)       { mediaType, data (base64), bytes, width, height, scaled }
+//                         of a site image, scaled down past the size Claude is shown
 //   runChecks()           findings for the files Claude changed: [{ path, level, message }]
 //   upload(id)            one of Tom's uploads ({ id, name, kind, mediaType, size,
 //                         width, height, location, fileIds }), or null
 //   placeUpload(id, path) a new binary working file holding the upload's bytes,
 //                         recorded for Tom's review
+//   imageRoom()           how many more images the conversation can hold
+//                         (absent: no limit)
 //
 // Every call gets a tool result, an error included, so Claude can recover and
 // the conversation stays valid.
@@ -384,6 +387,9 @@ export function createToolRunner({ workspace, target, search }) {
 
   async function viewImage(input) {
     if ((input.path === undefined) === (input.upload === undefined)) throw new ToolError("Give either path or upload.");
+    if (workspace.imageRoom && workspace.imageRoom() < 1) {
+      throw new ToolError("This conversation holds as many images as a request may: describe what you need from it, or Tom can start a new conversation.");
+    }
     if (input.upload !== undefined) {
       const upload = workspace.upload(requireString(input, "upload"));
       if (!upload) throw new ToolError(`There is no upload ${input.upload}.`);
@@ -400,7 +406,7 @@ export function createToolRunner({ workspace, target, search }) {
     const image = await workspace.readImage(path);
     if (image.bytes > MAX_IMAGE_BYTES) throw new ToolError(`${path} is over 5 MB; look at one of its smaller versions instead.`);
     return [
-      { type: "text", text: `${path} (${Math.round(image.bytes / 1024)} KB)` },
+      { type: "text", text: `${path} (${Math.round(image.bytes / 1024)} KB${image.scaled ? `, shown scaled down to ${image.width}×${image.height}` : ""})` },
       { type: "image", source: { type: "base64", media_type: image.mediaType ?? mediaType, data: image.data } },
     ];
   }

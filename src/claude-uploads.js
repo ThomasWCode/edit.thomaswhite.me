@@ -11,8 +11,11 @@ export const IMAGE_LONG_EDGE = 2576;
 export const FRAME_LONG_EDGE = 768;
 export const FRAME_EVERY_SECONDS = 2;
 export const MAX_FRAMES = 20;
-// Images in one conversation (frames included): under the 100 a request may
-// hold on a 200,000-token model, with room for view_image.
+// Images in one request: the most the API takes on a 200,000-token model.
+// The history goes with every request, so a conversation holds no more.
+export const MAX_REQUEST_IMAGES = 100;
+// Images in one conversation (frames included) after Tom's uploads: under
+// MAX_REQUEST_IMAGES, with room for view_image.
 export const MAX_CONVERSATION_IMAGES = 80;
 export const MAX_UPLOAD_BYTES = 100 * 1024 * 1024;
 export const MAX_TEXT_BYTES = 200 * 1024;
@@ -91,6 +94,18 @@ export function classifyUpload({ name, size, bytes }) {
 export function fitWithin(width, height, edge) {
   const scale = Math.min(1, edge / Math.max(width, height));
   return { width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)) };
+}
+
+// The images in some messages or content blocks: Tom's uploads, a video's
+// frames, and what view_image showed (inside its tool result).
+export function imagesIn(items) {
+  let count = 0;
+  for (const item of items ?? []) {
+    if (!item || typeof item !== "object") continue;
+    if (item.type === "image") count += 1;
+    else if (Array.isArray(item.content)) count += imagesIn(item.content);
+  }
+  return count;
 }
 
 // When to take a video's frames: every two seconds from the start, at most

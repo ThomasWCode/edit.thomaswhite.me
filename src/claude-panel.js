@@ -13,7 +13,7 @@ import { addUserTurn, MAX_TOOL_TURNS, runRequest } from "./claude-loop.js";
 import { DEFAULT_EFFORT, DEFAULT_MODEL, EFFORTS, formatDollars, MODELS, modelInfo } from "./claude-params.js";
 import { systemPrompt, toolLine, userContent } from "./claude-prompt.js";
 import { createToolRunner, TOOLS } from "./claude-tools.js";
-import { MAX_CONVERSATION_IMAGES } from "./claude-uploads.js";
+import { imagesIn, MAX_CONVERSATION_IMAGES, MAX_REQUEST_IMAGES } from "./claude-uploads.js";
 import { button, h } from "./dom.js";
 import { searchInWorker } from "./search-runner.js";
 import { checkUpload, prepareUpload } from "./upload-media.js";
@@ -59,7 +59,7 @@ function asConversation(value) {
   return value.version === 2 && Array.isArray(value.uploads) ? value : null;
 }
 
-// Images in the conversation's history: one per image, a video's frames.
+// Images in uploads about to be sent: one per image, a video's frames.
 const imageCount = (uploads) => uploads.reduce((count, upload) => count + (upload.kind === "image" ? 1 : upload.kind === "video" ? upload.frames : 0), 0);
 
 // The API's own message when it gave one, else the error's.
@@ -114,7 +114,11 @@ export function createClaudePanel({ root, target, workspace, getClient, store, s
       const { mediaType, size, width = null, height = null, location = false } = upload;
       await workspace.placeBinary(path, { blob: kept.blob, mediaType, size, width, height, location });
     },
+    // The history goes with every request: the images in it, and those the
+    // round of tools now running has shown, which join it as the round ends.
+    imageRoom: () => MAX_REQUEST_IMAGES - imagesIn(conversation.messages) - roundImages,
   };
+  let roundImages = 0;
   // A search stops with Tom's Stop, as well as at its time budget.
   const runTool = createToolRunner({ workspace: toolWorkspace, target, search: (texts, query) => searchInWorker(texts, query, { signal: running?.signal }) });
   let conversation = emptyConversation();
@@ -157,9 +161,11 @@ export function createClaudePanel({ root, target, workspace, getClient, store, s
         sendMessage();
       }
     },
-    // A pasted image or file is attached, not pasted as text.
+    // A pasted image or file is attached, not pasted as text. Text pastes as
+    // text, even when the clipboard holds a picture of it too (Word and Excel
+    // add one).
     onPaste: (event) => {
-      if (!files || !event.clipboardData?.files.length) return;
+      if (!files || !event.clipboardData?.files.length || event.clipboardData.types.includes("text/plain")) return;
       event.preventDefault();
       attach([...event.clipboardData.files]);
     },
@@ -410,7 +416,7 @@ export function createClaudePanel({ root, target, workspace, getClient, store, s
   async function sendUploads(list, signal) {
     const prepared = [];
     for (const { file, kind } of list) prepared.push({ ...(await prepareUpload(file, kind)), file });
-    const images = imageCount(conversation.uploads) + imageCount(prepared.map(({ meta }) => meta));
+    const images = imagesIn(conversation.messages) + imageCount(prepared.map(({ meta }) => meta));
     if (images > MAX_CONVERSATION_IMAGES) {
       throw new Error(`that would make ${images} images in this conversation (video frames count), over the ${MAX_CONVERSATION_IMAGES} it can hold. Start a new conversation for these.`);
     }
@@ -496,6 +502,7 @@ export function createClaudePanel({ root, target, workspace, getClient, store, s
     const effort = effortSelect.value;
     let dollars = 0;
     let unpriced = 0;
+    roundImages = 0;
     try {
       let client;
       try {
@@ -529,8 +536,10 @@ export function createClaudePanel({ root, target, workspace, getClient, store, s
           } else if (event.type === "fallback") {
             note(`${modelLabel(event.from)} couldn't answer this, so ${modelLabel(event.to)} took over, at its own price.`, "warning");
           } else if (event.type === "tool") {
+            roundImages += imagesIn([event.result]);
             told(event);
           } else if (event.type === "history") {
+            roundImages = 0;
             // Kept as each round of tools ends: they have changed the files,
             // so after a reload or a sign-out mid-request Claude still knows
             // what it did.
