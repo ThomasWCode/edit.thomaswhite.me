@@ -14,6 +14,10 @@ const shared = {
   requiredChecks: ["Static contracts and lint", "Browser and visual tests", "Lighthouse budgets"],
   ciWorkflow: "ci.yml",
   baselineWorkflow: "update-visual-baselines.yml",
+  // Prepare media (src/media-flow.js): the site's workflow, run on a scratch
+  // branch that is never merged.
+  mediaWorkflow: "prepare-media.yml",
+  mediaBranch: "editor-media",
   // Pages captured by a visual baseline (docs/updating-tests-and-baselines.md in the site repo).
   visualBaselinePages: ["index.html", "programming.html", "gallery.html"],
   // Shared files those pages load: a change to any can move their pixels.

@@ -86,6 +86,10 @@ export async function createFakeGitHub({
     // Listings a dispatched run is missing from, as on GitHub, where a run
     // appears a few seconds after its dispatch.
     dispatchLag: 0,
+    // Prepare media: the run's conclusion, and an error its script reports
+    // (written to media-result.json, as the site's script does).
+    mediaConclusion: "success",
+    mediaError: null,
   };
 
   function listed(run) {
@@ -245,6 +249,11 @@ export async function createFakeGitHub({
       return;
     }
     run.status = "completed";
+    if (run.name === "Prepare media") {
+      run.conclusion = settings.mediaError ? "failure" : settings.mediaConclusion;
+      if (settings.mediaError || run.conclusion === "success") await prepareMedia(run.inputs.commit);
+      return;
+    }
     run.conclusion = run.name === "Update visual baselines" ? settings.baselineConclusion : "success";
     if (run.name === "Update visual baselines" && run.conclusion === "success") {
       // The workflow commits regenerated PNGs when a captured page changed.
@@ -258,6 +267,40 @@ export async function createFakeGitHub({
         afterPush(run.head_branch, sha, true);
       }
     }
+  }
+
+  // What the site's Prepare media workflow does (scripts/prepare-media.mjs
+  // there), with stand-in bytes: each derivative named by its width (a video's
+  // copy at 1280 at most, an image's height three quarters of its width), then
+  // one commit by the bot on editor-media's head adding them and
+  // media-result.json, named for the request commit.
+  async function prepareMedia(commit) {
+    const request = JSON.parse(new TextDecoder().decode(blobBytes(blobs.get(treeOf(commit).get("media-request.json")))));
+    let result;
+    const made = [];
+    if (settings.mediaError) result = { id: request.id, commit, error: settings.mediaError };
+    else {
+      const outputs = [];
+      const add = async (path, kind, width, height) => {
+        const text = `${kind} ${path} ${width}x${height}`;
+        made.push([path, text]);
+        outputs.push({ path, kind, width, height, bytes: encoder.encode(text).length, sha: await blobSha(text) });
+      };
+      for (const item of request.items) {
+        const base = item.source.slice("Images/".length).replace(/\.[a-z0-9]+$/, "");
+        if (item.kind === "video") {
+          const width = Math.min(item.maxWidth ?? 1280, 1280);
+          await add(`Images/optimized/${base}-${width}.mp4`, "video", width, Math.round(width * 0.5625));
+        }
+        for (const width of item.widths) {
+          await add(`Images/optimized/${base}${item.kind === "video" ? "-poster" : ""}-${width}.webp`, item.kind === "video" ? "poster" : "image", width, Math.round(width * 0.75));
+        }
+      }
+      result = { id: request.id, commit, outputs };
+    }
+    const head = refs.get("editor-media");
+    const tree = await storeFiles(treeOf(head), [...made, ["media-result.json", `${JSON.stringify(result, null, 2)}\n`]]);
+    refs.set("editor-media", await storeCommit({ tree, parents: [head], message: `Prepare media for ${commit}`, author: BOT }));
   }
 
   function pullJson(pull) {
@@ -513,9 +556,13 @@ export async function createFakeGitHub({
       if (file === "ci.yml") {
         startCi(sha, "workflow_dispatch");
       }
+      const name = file === "ci.yml" ? "Test suite" : file === "update-visual-baselines.yml" ? "Update visual baselines" : file === "prepare-media.yml" ? "Prepare media" : file;
       workflowRuns.push({
         id: nextId++,
-        name: file === "ci.yml" ? "Test suite" : file === "update-visual-baselines.yml" ? "Update visual baselines" : file,
+        name,
+        // The site's prepare-media.yml names each run for its commit (run-name).
+        display_title: name === "Prepare media" ? `Prepare media for ${body.inputs?.commit}` : name,
+        inputs: body.inputs || {},
         path: `.github/workflows/${file}`,
         head_branch: body.ref,
         head_sha: sha,
@@ -548,8 +595,8 @@ export async function createFakeGitHub({
     }],
   ];
 
-  function publicRun({ id, name, path, head_branch, head_sha, event, status, conclusion, created_at, html_url }) {
-    return { id, name, path, head_branch, head_sha, event, status, conclusion, created_at, html_url };
+  function publicRun({ id, name, display_title, path, head_branch, head_sha, event, status, conclusion, created_at, html_url }) {
+    return { id, name, display_title, path, head_branch, head_sha, event, status, conclusion, created_at, html_url };
   }
 
   async function fetch(input, init = {}) {
@@ -587,10 +634,27 @@ export async function createFakeGitHub({
     head: (branch) => refs.get(branch) || null,
     branches: () => [...refs.keys()],
     commit: (sha) => commits.get(sha),
+    // A branch's name or a commit's SHA.
     fileAt: (branch, path) => {
-      const sha = refs.get(branch);
+      const sha = refs.get(branch) || (commits.has(branch) ? branch : null);
       const blob = sha && treeOf(sha).get(path);
       return blob ? blobs.get(blob) : null;
+    },
+    blobShaAt: (branch, path) => {
+      const sha = refs.get(branch) || (commits.has(branch) ? branch : null);
+      return (sha && treeOf(sha).get(path)) || null;
+    },
+    // Every commit reachable from a commit, itself included.
+    ancestors: (sha) => {
+      const seen = new Set();
+      const queue = [sha];
+      while (queue.length) {
+        const next = queue.pop();
+        if (seen.has(next) || !commits.has(next)) continue;
+        seen.add(next);
+        queue.push(...commits.get(next).parents);
+      }
+      return seen;
     },
     pulls: () => pulls.map(pullJson),
     checkRuns: (sha) => checkRuns.filter((run) => !sha || run.head_sha === sha),

@@ -191,6 +191,29 @@ export function createGitHubClient({ target, fetch, getAccessToken, now = () => 
       return { sha: commit.sha, treeSha: tree.sha };
     },
 
+    // A tree: `baseTree`'s files with `files` ({ path, content } or { path, sha }) put in.
+    async createTree({ baseTree, files }) {
+      const tree = await json("POST", `${repo}/git/trees`, {
+        body: {
+          base_tree: baseTree,
+          tree: files.map(({ path, content, sha }) => (sha ? { path, mode: "100644", type: "blob", sha } : { path, mode: "100644", type: "blob", content })),
+        },
+      });
+      return tree.sha;
+    },
+
+    // A commit of `tree` on `parents`, moving no branch.
+    async createCommit({ message, tree, parents }) {
+      const commit = await json("POST", `${repo}/git/commits`, { body: { message, tree, parents } });
+      return commit.sha;
+    },
+
+    // The entries at the top of a tree, not its folders' files.
+    async getTreeEntries(treeSha) {
+      const tree = await json("GET", `${repo}/git/trees/${treeSha}`);
+      return tree.tree.filter((entry) => !entry.path.includes("/"));
+    },
+
     // Moves `branch` to `sha` as a fast-forward only, never a force: GitHub
     // refuses (code "not_fast_forward") when the branch holds a commit `sha`
     // lacks, as when a save landed on it meanwhile.
@@ -227,8 +250,9 @@ export function createGitHubClient({ target, fetch, getAccessToken, now = () => 
       return result.check_runs.filter((run) => run.app && run.app.slug === "github-actions");
     },
 
-    dispatchWorkflow: (file, ref) =>
-      json("POST", `${repo}/actions/workflows/${encodeURIComponent(file)}/dispatches`, { body: { ref } }),
+    // `inputs` for a workflow that takes them (Prepare media's commit).
+    dispatchWorkflow: (file, ref, inputs = null) =>
+      json("POST", `${repo}/actions/workflows/${encodeURIComponent(file)}/dispatches`, { body: inputs ? { ref, inputs } : { ref } }),
 
     async listWorkflowRuns(file, { branch, event = "workflow_dispatch" } = {}) {
       const query = new URLSearchParams({ per_page: "10" });
