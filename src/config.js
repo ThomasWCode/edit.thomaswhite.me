@@ -56,6 +56,11 @@ export const targets = {
 
 export const active = "main";
 
+// Tom's notes (src/notes.js): a file on a branch of this editor's own private
+// repository, whichever site is the target. The branch is never merged, and
+// no workflow runs on a push to it.
+export const notes = { owner: "ThomasWCode", repo: "edit.thomaswhite.me", branch: "notes", path: "notes.md" };
+
 export const auth = {
   production: "https://site-editor-auth.thomaswhite.workers.dev",
   local: "http://127.0.0.1:8787",
