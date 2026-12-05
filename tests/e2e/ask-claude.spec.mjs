@@ -750,6 +750,9 @@ test("a pasted picture is attached, but text copied with a picture of it (as Wor
         if (text) data.setData("text/plain", text);
         data.items.add(new globalThis.File([new Uint8Array(png)], "image.png", { type: "image/png" }));
         const event = new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true });
+        // Firefox's constructor copies only the strings of `clipboardData`,
+        // never its files, so the event is given the DataTransfer itself.
+        Object.defineProperty(event, "clipboardData", { value: data });
         input.dispatchEvent(event);
         return !event.defaultPrevented;
       },
