@@ -19,6 +19,11 @@
 //                         recorded for Tom's review
 //   imageRoom()           how many more images the conversation can hold
 //                         (absent: no limit)
+//   githubGet(url, { anonymous })
+//                         a GET of a GitHub API path and query the github tool
+//                         checked (claude-github.js): { data, next }; a
+//                         GitHubError for GitHub's refusals. `anonymous` reads
+//                         without Tom's token.
 //   prepareMedia(items)   the site's Prepare media workflow run on items from
 //                         mediaItems() once Tom agrees: { outputs: [{ path, kind,
 //                         width, height, bytes, status ("placed", "unchanged" or
@@ -27,7 +32,9 @@
 // Every call gets a tool result, an error included, so Claude can recover and
 // the conversation stays valid.
 
+import { GITHUB_TOOL, GitHubToolError, githubRequest, githubResult, privateFilesShown } from "./claude-github.js";
 import { placeRefusal } from "./claude-uploads.js";
+import { targets } from "./config.js";
 import { MediaError, mediaItems } from "./media-flow.js";
 import { isPrivatePath } from "./describe.js";
 import { MAX_SEARCH_LINE, SearchTimeout } from "./search-lines.js";
@@ -144,16 +151,56 @@ export const TOOLS = [
 export const WEB_SEARCH_MAX_USES = 10;
 export const WEB_SEARCH = { type: "web_search_20260318", name: "web_search", max_uses: WEB_SEARCH_MAX_USES, allowed_callers: ["direct"] };
 
-// The tools for one request. They must stay the same for a whole
-// conversation: Claude's thinking blocks are bound to the tools they were made
-// with, and the API refuses (400) a request whose tools differ. So Web search
-// is set as a conversation starts (claude-panel.js).
+// Anthropic's web fetch, a server tool sent with web search under the Web box:
+// it reads a page whose URL is already in the conversation (Tom's message, a
+// tool's result, a search or an earlier fetch), never one Claude makes up, so
+// no domain list (Tom, 5 December 2026) and no limit on how many (decision 7).
+// max_content_tokens keeps one long page from filling the conversation, about
+// as much as view shows.
+export const WEB_FETCH_MAX_TOKENS = 30_000;
+export const WEB_FETCH = {
+  type: "web_fetch_20260318",
+  name: "web_fetch",
+  allowed_callers: ["direct"],
+  citations: { enabled: true },
+  max_content_tokens: WEB_FETCH_MAX_TOKENS,
+};
+
+// The tools must stay the same for a whole conversation: Claude's thinking
+// blocks are bound to the tools they were made with, and the API refuses
+// (400) a request whose tools differ. So a conversation keeps the tools it
+// started with (claude-panel.js stores them), and these lists only ever start
+// new ones.
+
+// What a conversation stored before it kept its tools was sent, and still is:
+// TOOLS, with web search when Tom ticked it. Neither may change.
 export function toolsFor({ webSearch = false } = {}) {
   return webSearch ? [...TOOLS, WEB_SEARCH] : TOOLS;
 }
 
+// A new conversation's tools: the github tool always, web search and fetch
+// when Tom ticked Web.
+export function conversationTools({ web = false } = {}) {
+  return [...TOOLS, GITHUB_TOOL, ...(web ? [WEB_SEARCH, WEB_FETCH] : [])];
+}
+
 // An error Claude caused and can fix; anything else is the editor's failure.
 class ToolError extends Error {}
+
+// GitHub's refusal of a github call (a GitHubError from github-client.js), as
+// a tool error Claude can act on. A lost sign-in is the editor's failure.
+function githubRefusal(error, request) {
+  if (error?.code === "unauthorized" || !(typeof error?.status === "number")) return error;
+  if (error.code === "not_found") {
+    return new ToolError(`GitHub found nothing at ${request.path}: it doesn't exist, or it's in a private repository the editor's GitHub App can't see.`);
+  }
+  if (error.code === "rate_limited") {
+    const minutes = Number.isFinite(error.retryAfter) ? Math.max(1, Math.ceil(error.retryAfter / 60)) : null;
+    return new ToolError(`GitHub's rate limit is used up${minutes ? `: it resets in about ${minutes} minute${minutes === 1 ? "" : "s"}` : ""}. Tell Tom rather than trying again now.`);
+  }
+  if (error.code === "network") return new ToolError("No connection to GitHub: try once more, or tell Tom.");
+  return new ToolError(`GitHub refused ${request.path} (${error.status}): ${String(error.message).slice(0, 300)}`);
+}
 
 export function toLf(text) {
   return text.replace(/\r\n?/g, "\n");
@@ -237,6 +284,8 @@ function requireString(input, name, { allowEmpty = false } = {}) {
 export function createToolRunner({ workspace, target, search }) {
   if (typeof search !== "function") throw new TypeError("createToolRunner needs a search function.");
   const has = (path) => workspace.paths().includes(path);
+  // Both site repositories hold the Record and the blog sources, whichever is the target.
+  const siteRepos = [...new Set([...Object.values(targets), target].filter((site) => site?.owner && site?.repo).map(({ owner, repo }) => `${owner}/${repo}`))];
 
   async function readExisting(path, effects) {
     if (BINARY.test(path)) {
@@ -508,6 +557,42 @@ export function createToolRunner({ workspace, target, search }) {
     return [`Prepare media made ${prepared.outputs.length} ${prepared.outputs.length === 1 ? "file" : "files"}:`, ...lines].join("\n");
   }
 
+  // Repositories GitHub said weren't there for Tom's token (a 404) but showed
+  // without it: an App's user token may not reach a public repository the App
+  // isn't installed on. A plain 403 is one endpoint the App has no permission
+  // for, so it's read without the token that once, and not remembered.
+  const readAnonymously = new Set();
+
+  async function github(input, effects) {
+    let request;
+    try {
+      request = githubRequest(input);
+    } catch (error) {
+      if (error instanceof GitHubToolError) throw new ToolError(error.message);
+      throw error;
+    }
+    if (typeof workspace.githubGet !== "function") throw new ToolError("The editor can't reach GitHub here.");
+    const scope = request.repo?.toLowerCase() ?? request.kind;
+    let anonymous = readAnonymously.has(scope);
+    let answer;
+    try {
+      answer = await workspace.githubGet(request.url, { anonymous });
+    } catch (error) {
+      // A 404 or a plain 403 to Tom's token: try once more as anyone would.
+      if (!anonymous && (error?.code === "not_found" || (error?.status === 403 && error.code !== "rate_limited"))) {
+        try {
+          answer = await workspace.githubGet(request.url, { anonymous: true });
+          anonymous = true;
+          if (error.code === "not_found") readAnonymously.add(scope);
+        } catch (again) {
+          throw githubRefusal(again.code === "not_found" ? error : again, request);
+        }
+      } else throw githubRefusal(error, request);
+    }
+    for (const path of privateFilesShown(request, answer.data, siteRepos)) effects.privateRead.add(path);
+    return githubResult(request, answer.data, { next: answer.next, anonymous });
+  }
+
   async function dispatch(block, effects) {
     const input = block.input;
     if (!input || typeof input !== "object" || Array.isArray(input)) throw new ToolError("The tool's input must be an object.");
@@ -524,6 +609,7 @@ export function createToolRunner({ workspace, target, search }) {
     if (block.name === "view_image") return viewImage(input);
     if (block.name === "place_upload") return placeUpload(input, effects);
     if (block.name === "prepare_media") return prepareMedia(input, effects);
+    if (block.name === "github") return github(input, effects);
     throw new ToolError(`There is no tool called ${block.name}.`);
   }
 

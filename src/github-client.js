@@ -61,14 +61,15 @@ export function createGitHubClient({ target, fetch, getAccessToken, now = () => 
   const repo = `/repos/${encodeURIComponent(target.owner)}/${encodeURIComponent(target.repo)}`;
   const nowSeconds = () => now() / 1000;
 
-  async function request(method, path, { body, accept = "application/vnd.github+json", allow = [] } = {}) {
-    let token = await getAccessToken();
+  // `anonymous` sends no token (readApi).
+  async function request(method, path, { body, accept = "application/vnd.github+json", allow = [], anonymous = false } = {}) {
+    let token = anonymous ? null : await getAccessToken();
     for (let attempt = 0; ; attempt += 1) {
       const headers = {
         Accept: accept,
-        Authorization: `Bearer ${token}`,
         "X-GitHub-Api-Version": "2022-11-28",
       };
+      if (token !== null) headers.Authorization = `Bearer ${token}`;
       if (body !== undefined) headers["Content-Type"] = "application/json";
       let response;
       try {
@@ -83,7 +84,7 @@ export function createGitHubClient({ target, fetch, getAccessToken, now = () => 
       } catch {
         throw new GitHubError({ status: 0, code: "network", message: "No connection to GitHub." });
       }
-      if (response.status === 401 && attempt === 0) {
+      if (response.status === 401 && attempt === 0 && token !== null) {
         token = await getAccessToken({ rejected: token });
         continue;
       }
@@ -101,6 +102,16 @@ export function createGitHubClient({ target, fetch, getAccessToken, now = () => 
     target,
 
     getRepo: () => json("GET", repo),
+
+    // A read of any API path, for Ask Claude's github tool, which checks the
+    // path first (claude-github.js): { data, next }, `next` true when GitHub's
+    // Link header names a next page. `anonymous` reads without the token, as
+    // anyone may read a public repository: GitHub's documents disagree on
+    // whether an App's user token reaches one the App isn't installed on.
+    async readApi(pathAndQuery, { anonymous = false } = {}) {
+      const response = await request("GET", `/${pathAndQuery}`, { anonymous });
+      return { data: await response.json(), next: /rel="next"/.test(response.headers.get("link") || "") };
+    },
 
     // The commit SHA a branch points at, or null when the branch does not exist.
     async getRef(branch) {

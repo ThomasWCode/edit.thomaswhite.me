@@ -56,6 +56,47 @@ function json(status, body, headers = {}) {
 
 const error = (status, message) => json(status, { message, documentation_url: "https://docs.github.com/rest" });
 
+// Public data outside the target repository, by API path, for Ask Claude's
+// github tool: a made-up project's pull request with its comments and
+// reviews, and a user's recent activity. Anyone may read them, a token or
+// none; settings.tokenReachesElsewhere false makes GitHub refuse them to a
+// token (404), as it may for a repository the App isn't installed on.
+const EXAMPLE_PULL = "repos/example-org/example-project/pulls/7";
+export const ELSEWHERE = {
+  [EXAMPLE_PULL]: {
+    number: 7,
+    title: "Add a page to view and delete saved data",
+    state: "open",
+    user: { login: "a-contributor", id: 1001, avatar_url: "https://avatars.example/1001", type: "User" },
+    body: "Adds a page listing what the app keeps in this browser, with a button to delete it.",
+    html_url: "https://github.com/example-org/example-project/pull/7",
+    url: "https://api.github.com/repos/example-org/example-project/pulls/7",
+    node_id: "PR_example",
+  },
+  "repos/example-org/example-project/issues/7/comments": [
+    {
+      id: 501,
+      user: { login: "ThomasWCode", id: 172206513, type: "User" },
+      body: "Checked it on a phone: the delete button needs a confirmation.",
+      created_at: "2026-12-02T18:00:00Z",
+      html_url: "https://github.com/example-org/example-project/pull/7#issuecomment-501",
+      reactions: { total_count: 0, "+1": 0 },
+    },
+  ],
+  "repos/example-org/example-project/pulls/7/reviews": [
+    { id: 601, user: { login: "ThomasWCode", id: 172206513 }, state: "COMMENTED", body: "Looks good apart from the confirmation.", submitted_at: "2026-12-02T18:05:00Z" },
+  ],
+  "users/ThomasWCode/events/public": [
+    {
+      type: "IssueCommentEvent",
+      actor: { login: "ThomasWCode", display_login: "ThomasWCode", id: 172206513 },
+      repo: { id: 9, name: "example-org/example-project", url: "https://api.github.com/repos/example-org/example-project" },
+      payload: { action: "created", comment: { id: 501, body: "Checked it on a phone: the delete button needs a confirmation." } },
+      created_at: "2026-12-02T18:00:00Z",
+    },
+  ],
+};
+
 export async function createFakeGitHub({
   owner = "ThomasWCode",
   repo = "ThomasWCode.github.io-revised",
@@ -65,6 +106,7 @@ export async function createFakeGitHub({
   now = () => Date.now(),
   ciReads = 2,
   workflowReads = 2,
+  elsewhere = ELSEWHERE,
 } = {}) {
   const blobs = new Map();
   const trees = new Map();
@@ -99,6 +141,8 @@ export async function createFakeGitHub({
     // The author check's state on the next commits it checks: "success" or
     // "failure" (a commit by someone else); its fix sets it back to "success".
     authorCheck: "success",
+    // Whether a token reads `elsewhere` (see ELSEWHERE).
+    tokenReachesElsewhere: true,
   };
 
   function listed(run) {
@@ -664,7 +708,15 @@ export async function createFakeGitHub({
     requests.push({ method, path: url.pathname.replace(prefix, "") + url.search, body: bodyText ? body : undefined });
 
     if (url.origin !== API) return error(404, "Not a GitHub API URL");
-    const token = (request.headers.get("Authorization") || "").replace(/^Bearer /, "");
+    const authorization = request.headers.get("Authorization");
+    const token = (authorization || "").replace(/^Bearer /, "");
+    // Public data elsewhere; without a token, nothing else is visible.
+    const elsewherePath = url.pathname.slice(1);
+    const isElsewhere = method === "GET" && Object.hasOwn(elsewhere, elsewherePath);
+    if (!authorization) return isElsewhere ? json(200, elsewhere[elsewherePath], { "x-ratelimit-remaining": "59" }) : error(404, "Not Found");
+    if (isElsewhere && validTokens.has(token) && !settings.expireNextRequest) {
+      return settings.tokenReachesElsewhere ? json(200, elsewhere[elsewherePath]) : error(404, "Not Found");
+    }
     if (settings.expireNextRequest || !validTokens.has(token)) {
       settings.expireNextRequest = false;
       return error(401, "Bad credentials");

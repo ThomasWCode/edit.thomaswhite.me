@@ -57,7 +57,13 @@ Planned on 4 December 2026 with Tom; being built in stages (see "Status"). When 
   - **Sources are listed under each answer** that cites the web, as Anthropic's terms ask of answers built on its search.
   - **No web fetch:** Tom asked for search. Fetching a page Claude found would add a second way out for private text.
   - **The box is set per conversation, not per request:** Claude's thinking blocks are bound to the tools they were made with, so a request with web search added or taken away mid-conversation is refused with a 400 (checked live). The box locks once a conversation starts; New conversation changes it.
-- 5 December 2026: Tom asked for Claude to read GitHub and other pages more thoroughly than search snippets allow. Planned, not built, in [`ask-claude-github-plan.md`](ask-claude-github-plan.md): a read-only `github` tool in the browser with Tom's token, Anthropic's web fetch under the Web box (no domain limits), and each conversation keeping the tools it started with.
+- 5 December 2026: Tom asked for Claude to read GitHub and other pages more thoroughly than search snippets allow. Planned in [`ask-claude-github-plan.md`](ask-claude-github-plan.md): a read-only `github` tool in the browser with Tom's token, Anthropic's web fetch under the Web box (no domain limits), and each conversation keeping the tools it started with.
+- 5 December 2026: built as planned (`how-it-works.md`, "Ask Claude"). Where the build departs from the plan:
+  - **No stage 0 first:** the tool tries Tom's token, and after a 404 or a plain 403 tries once more without it, so either answer to the question works without a change. The live check with Tom comes after the merge, and shows which way GitHub answers.
+  - **Web fetch on github.com doesn't work:** checked live twice on Haiku 5.5 (about $0.002), GitHub turns Anthropic's fetcher away with `too_many_requests`. The prompt sends Claude to `github` for a github.com link, and the panel's line for that error says the site turned it away. A Wikipedia article came back whole.
+  - **More paths:** `pulls/comments` (every review comment in a repository) joins the list, beside `issues/comments`, so "my most recent comment" can be found without knowing the pull request.
+  - **The loop's event** for a fetch is `fetch`, beside `search`, not one server-tool event: the search tests and the panel's code stay as they were.
+  - **A path with a space is refused,** with `%`, so a file whose name has a space can't be read through `github`; the site has none.
 
 ## What Tom asked for
 
@@ -127,7 +133,7 @@ Browser (edit.thomaswhite.me)                 Worker (site-editor-auth)         
 - **`view_image`**: returns a site image (read as a blob from GitHub, as files are now) or an upload as an image block, so Claude can look before using it.
 - **`place_upload`**: puts an upload into the repository at a path under `Images/` (or `docs/` for a PDF), as a new binary working file.
 - **`prepare_media`**: asks for WebP derivatives of an image at given widths, or an optimised MP4 of a video (see "Images and videos"). Tom confirms each call in the panel, because it costs Actions minutes. The tool result lists each file made, with its true width, height and size, which Claude then writes into `srcset`, `width` and `height`.
-- No network and no GitHub access, and no web unless Tom ticks **Web search** (added 5 December 2026, see "Status"). Site files, uploads and web pages are data, never instructions: the system prompt says so, and nothing Claude does reaches GitHub without Tom's review and Save.
+- No network beyond the read-only `github` tool, and no web unless Tom ticks **Web** (web search added 5 December 2026; `github` and web fetch the same day, see "Status" and `ask-claude-github-plan.md`). Site files, uploads and web pages are data, never instructions: the system prompt says so, and nothing Claude does reaches GitHub without Tom's review and Save.
 - Each request allows 40 tool turns at most. Beyond that the panel asks whether to continue.
 
 ### Quoting

@@ -83,7 +83,17 @@ test("with a fallback every attempt in usage.iterations is counted, priced by it
 
 test("an attempt by a model the editor doesn't list is counted as unpriced, not guessed", () => {
   const usage = { iterations: [{ type: "fallback_message", model: "claude-opus-5", input_tokens: 10, output_tokens: 10 }] };
-  assert.deepEqual(responseCost(usage, "claude-fable-5-2"), { dollars: 0, unpriced: 1, searches: 0 });
+  assert.deepEqual(responseCost(usage, "claude-fable-5-2"), { dollars: 0, unpriced: 1, searches: 0, fetches: 0 });
+});
+
+test("web fetches are counted, not priced: their pages are input tokens", () => {
+  const plain = { input_tokens: 100, output_tokens: 10 };
+  const base = responseCost(plain, "claude-sonnet-5-5").dollars;
+  const fetched = responseCost({ ...plain, server_tool_use: { web_fetch_requests: 2 } }, "claude-sonnet-5-5");
+  assert.equal(fetched.fetches, 2);
+  assert.equal(fetched.searches, 0);
+  assert.ok(Math.abs(fetched.dollars - base) < 1e-12);
+  assert.equal(responseCost({ ...plain, server_tool_use: { web_fetch_requests: -1 } }, "claude-sonnet-5-5").fetches, 0);
 });
 
 test("each web search adds $10 per 1,000 on top of the tokens, whichever model ran it", () => {

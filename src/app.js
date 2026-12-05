@@ -1373,6 +1373,8 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
     // The panel adds upload(id) and placeUpload(id, path) over this.
     placeBinary,
     prepareMedia,
+    // The github tool's reads (claude-github.js checks the path first).
+    githubGet: (url, { anonymous = false } = {}) => client.readApi(url, { anonymous }),
   };
 
   // ---- Checks and Save -------------------------------------------------------------

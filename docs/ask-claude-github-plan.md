@@ -1,6 +1,6 @@
 # Plan: Ask Claude reads GitHub and fetches web pages
 
-Planned on 5 December 2026 with Tom; not built yet. When it is built, `how-it-works.md` will describe the code, and a "Status" entry in `ask-claude-plan.md` will record where the build departs from this plan.
+Planned on 5 December 2026 with Tom, and built the same day: `how-it-works.md` ("Ask Claude") describes the code, and the "Status" section of `ask-claude-plan.md` records where the build departs from this plan.
 
 ## Why
 
