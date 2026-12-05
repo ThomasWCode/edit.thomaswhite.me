@@ -149,7 +149,7 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
     editorOrigin: location.origin,
     // Files Claude placed, shown from their bytes until they are published,
     // and the stylesheets the editor holds, shown from its copies.
-    localFiles: () => new Map([...binaryUrls, ...stylesheetUrls()]),
+    localFiles: () => new Map([...mediaUrls(), ...stylesheetUrls()]),
     onCommit: commitBlock,
     onSelect: (next) => {
       selection = next;
@@ -960,6 +960,16 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
     $("binary-view").hidden = entry.kind !== "binary";
     if (entry.kind === "page") {
       $("markdown-editor").hidden = true;
+      // The last page is hidden while saved media is read: currentPath names
+      // this one already, so a change typed into the last would reach it.
+      const media = savedMediaToRead(entry);
+      if (media.length) {
+        stageMessage(`Loading ${entry.label}…`);
+        $("frame-wrap").hidden = true;
+        await readSavedMedia(media);
+        if (currentPath !== path) return;
+        stageMessage("");
+      }
       $("frame-wrap").hidden = false;
       await preview.render(entry.model, { keepScroll: false });
       preview.setChangedKeys(changedKeys(entry));
@@ -1129,8 +1139,8 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
   // changes or those files do.
 
   const isStylesheet = (path) => path.endsWith(".css");
-  // Path → { text, binaries, url }: `binaries` is the binary working files'
-  // blob: URLs it was made with, as text.
+  // Path → { text, binaries, url }: `binaries` is the blob: URLs of the
+  // images and videos it was made with (mediaUrls()), as text.
   const stylesheets = new Map();
 
   // The text the preview shows for each stylesheet the editor has a copy of.
@@ -1148,7 +1158,8 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
 
   function stylesheetUrls() {
     const held = heldStylesheets();
-    const binaries = JSON.stringify([...binaryUrls]);
+    const media = mediaUrls();
+    const binaries = JSON.stringify([...media]);
     for (const [path, made] of stylesheets) {
       if (held.get(path) === made.text && made.binaries === binaries) continue;
       URL.revokeObjectURL(made.url);
@@ -1156,7 +1167,7 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
     }
     for (const [path, text] of held) {
       if (stylesheets.has(path)) continue;
-      const blob = new Blob([styleForFrame(text, path, target.assets, binaryUrls)], { type: "text/css" });
+      const blob = new Blob([styleForFrame(text, path, target.assets, media)], { type: "text/css" });
       stylesheets.set(path, { text, binaries, url: URL.createObjectURL(blob) });
     }
     return new Map([...stylesheets].map(([path, { url }]) => [path, url]));
@@ -1185,8 +1196,111 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
     if (!isStylesheet(entry.path)) return;
     const shown = current();
     if (!shown || shown === entry || shown.kind !== "page" || shown.status !== "ready") return;
-    if (linkedPaths(shown.model, target.assets).has(entry.path)) await preview.render(shown.model);
+    if (!linkedPaths(shown.model, target.assets).has(entry.path)) return;
+    await savedMediaReady(shown);
+    // Unless Tom opened another file meanwhile, which is then the one drawn.
+    if (shown === current()) await preview.render(shown.model);
   }
+
+  // ---- Saved media in the preview -----------------------------------------------
+  //
+  // An image or video saved on edits but not yet published isn't on the site
+  // the frame loads, and a binary working file's blob: URL lasts only for the
+  // tab that saved it. So the preview reads one (a path main and edits differ
+  // on) from edits by its SHA, as it does a saved stylesheet, and shows it
+  // from a blob: URL, in the page and in the stylesheets the editor holds. It
+  // reads only those the open page or a stylesheet it links names, before the
+  // page is drawn, and drops one once it is published or changed.
+
+  const SAVED_MEDIA_TYPES = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".gif": "image/gif",
+    ".webp": "image/webp",
+    ".avif": "image/avif",
+    ".svg": "image/svg+xml",
+    ".mp4": "video/mp4",
+    ".m4v": "video/mp4",
+    ".webm": "video/webm",
+    ".mov": "video/quicktime",
+  };
+  const savedMediaType = (path) => SAVED_MEDIA_TYPES[/\.[^./]+$/.exec(path)?.[0].toLowerCase()] ?? null;
+  // Path → { sha, url }.
+  const savedMedia = new Map();
+
+  function savedMediaUrls() {
+    for (const [path, made] of savedMedia) {
+      if (flow.state.changedPaths.includes(path) && flow.state.files.get(path) === made.sha) continue;
+      URL.revokeObjectURL(made.url);
+      savedMedia.delete(path);
+    }
+    return new Map([...savedMedia].map(([path, { url }]) => [path, url]));
+  }
+
+  // The blob: URL of each image or video the site doesn't have yet: saved
+  // ones, then binary working files, which win.
+  const mediaUrls = () => new Map([...savedMediaUrls(), ...binaryUrls]);
+
+  // The text a page is drawn from: its source and the held stylesheets it links.
+  function drawnTexts(page) {
+    const linked = linkedPaths(page.model, target.assets);
+    return [page.working, ...[...heldStylesheets()].filter(([path]) => linked.has(path)).map(([, text]) => text)];
+  }
+
+  // Whether that text may name the file at `path`: a plain search for its
+  // name, as written or percent-encoded, since an address in a stylesheet
+  // can be relative to its folder, where an address's last part can start
+  // (after a "/", a quote, "(", "=" or a space), so tedx-talk.png isn't
+  // talk.png. A name two folders share reads a file too many, never one too
+  // few.
+  function mayName(texts, path) {
+    const name = path.split("/").pop();
+    const startsPart = (text, index) => index === 0 || /[/"'(=\s]/.test(text[index - 1]);
+    return texts.some((text) =>
+      [name, encodeURI(name)].some((form) => {
+        for (let index = text.indexOf(form); index >= 0; index = text.indexOf(form, index + 1)) if (startsPart(text, index)) return true;
+        return false;
+      }),
+    );
+  }
+
+  // The saved media the page, or a stylesheet it links, may name that hasn't
+  // been read yet.
+  function savedMediaToRead(page) {
+    const texts = drawnTexts(page);
+    const unread = [];
+    for (const path of flow.state.changedPaths) {
+      const sha = flow.state.files.get(path);
+      const mediaType = savedMediaType(path);
+      if (!mediaType || !sha || binaryUrls.has(path) || savedMedia.get(path)?.sha === sha) continue;
+      if (mayName(texts, path)) unread.push({ path, sha, mediaType });
+    }
+    return unread;
+  }
+
+  // Reads them before the page is drawn. One that can't be read is shown as
+  // published; a sign-out shows on GitHub's next answer, as the page is drawn
+  // from wherever this is called.
+  async function readSavedMedia(unread) {
+    for (const { path, sha, mediaType } of unread) {
+      try {
+        const { data } = await client.getBlobBase64(sha);
+        const bytes = Uint8Array.from(atob(data), (char) => char.charCodeAt(0));
+        // Read meanwhile by another draw, whose page may show it already.
+        if (savedMedia.get(path)?.sha === sha) continue;
+        if (savedMedia.has(path)) URL.revokeObjectURL(savedMedia.get(path).url);
+        savedMedia.set(path, { sha, url: URL.createObjectURL(new Blob([bytes], { type: mediaType })) });
+      } catch (error) {
+        if (error instanceof SignedOutError) return;
+      }
+    }
+  }
+
+  // Where the page shown stays the same one (a change to it, or to a
+  // stylesheet it links): the preview is locked while Claude works, and
+  // Tom's typing is in the page being drawn.
+  const savedMediaReady = (page) => readSavedMedia(savedMediaToRead(page));
 
   const sizeText = (size) => (size >= 1024 * 1024 ? `${(size / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(size / 1024))} KB`);
 
@@ -1321,9 +1435,8 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
     const placed = results.filter(({ status }) => status === "placed").map(({ path }) => path);
     const shown = current();
     if (placed.length && shown && shown.kind === "page" && shown.status === "ready") {
-      const linked = linkedPaths(shown.model, target.assets);
-      const texts = [shown.working, ...[...heldStylesheets()].filter(([path]) => linked.has(path)).map(([, text]) => text)];
-      if (placed.some((path) => texts.some((text) => text.includes(path)))) await preview.render(shown.model);
+      const texts = drawnTexts(shown);
+      if (placed.some((path) => mayName(texts, path))) await preview.render(shown.model);
     }
     return { outputs: results, url };
   }
@@ -1416,8 +1529,12 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
     generation += 1;
     recordAction(entry, "Changed by Claude", { reshaped: true, byClaude: true });
     if (entry === current()) {
-      if (entry.kind === "page") await preview.render(entry.model);
-      else showText(entry);
+      if (entry.kind === "page") {
+        // The change may name an image saved but not yet published. Tom may
+        // open another file meanwhile, which is then the one drawn.
+        await savedMediaReady(entry);
+        if (entry === current()) await preview.render(entry.model);
+      } else showText(entry);
     }
     await restyleShownPage(entry);
     afterChange(entry);

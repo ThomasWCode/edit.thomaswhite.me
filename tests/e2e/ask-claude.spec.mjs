@@ -382,6 +382,149 @@ test("a stylesheet Claude changed shows an image it placed from the image's byte
   await expect.poll(shownWidth).toBe(24);
 });
 
+test("an image saved but not yet published is read from edits after a reload, for the page and the stylesheets that name it", async ({ page }) => {
+  const fake = await createFake();
+  const figure = '<img src="/Images/banner.png" alt="A banner" width="24" height="24">';
+  const anthropic = createFakeAnthropic({
+    turns: [
+      {
+        content: [
+          { type: "tool_use", id: "toolu_1", name: "place_upload", input: { upload: "u1", path: "Images/banner.png" } },
+          { type: "tool_use", id: "toolu_2", name: "str_replace_based_edit_tool", input: { command: "str_replace", path: "index.html", old_str: LINE, new_str: `${LINE}\n${figure}` } },
+          {
+            type: "tool_use",
+            id: "toolu_3",
+            name: "str_replace_based_edit_tool",
+            input: { command: "str_replace", path: "CSS/index.css", old_str: "(placeholder for CSS/index.css)", new_str: 'main { background-image: url("../Images/banner.png"); }' },
+          },
+        ],
+        stop_reason: "tool_use",
+      },
+      { content: [{ type: "text", text: "The banner is in the page and behind it." }], stop_reason: "end_turn" },
+    ],
+  });
+  await openEditor(page, fake, { beforeLoad: (page) => routeClaude(page, anthropic) });
+  const png = await squarePng(page, 24);
+  await page.locator("#claude-button").click();
+  await page.locator(".claude-picker").setInputFiles({ name: "banner.png", mimeType: "image/png", buffer: png });
+  await send(page, "Put this in the page and behind it.");
+  await expect(page.locator(".claude-item--assistant .claude-text").last()).toHaveText("The banner is in the page and behind it.");
+
+  // Accepted and saved: on edits, not on the site until Publish.
+  const row = (path) => page.locator(".claude-review-file").filter({ has: page.locator(`.claude-review-name[title="${path}"]`) });
+  await row("Images/banner.png").locator("button", { hasText: "Review" }).click();
+  await page.locator("#review-dialog .dialog-actions button", { hasText: "Accept" }).click();
+  await row("index.html").locator("button", { hasText: "Accept" }).click();
+  await row("CSS/index.css").locator("button", { hasText: "Accept" }).click();
+  await expect(page.locator(".claude-review")).toBeHidden();
+  await page.locator("#save-button").click();
+  await page.locator("#save-dialog .dialog-actions .button--primary").click();
+  await expect(page.locator("#save-dialog")).toBeHidden();
+  await expect(page.locator("#save-button")).toHaveText("Save");
+  await expect(page.locator("#status-line")).not.toHaveText("Working on GitHub…");
+  expect(Buffer.from(fake.fileAt("edits", "Images/banner.png"))).toEqual(png);
+
+  // After a reload the tab no longer has its bytes: they are read from edits by the blob's SHA.
+  const sha = await gitBlobSha(png);
+  const reads = () => fake.requests.filter((request) => request.method === "GET" && request.path === `/git/blobs/${sha}`).length;
+  const before = reads();
+  await page.reload();
+  await frameReady(page);
+  const image = frame(page).locator('img[alt="A banner"]');
+  await expect(image).toHaveAttribute("src", /^blob:/);
+  await expect.poll(() => image.evaluate((element) => element.naturalWidth)).toBe(24);
+  const main = frame(page).locator("main");
+  await expect.poll(() => main.evaluate((element) => element.ownerDocument.defaultView.getComputedStyle(element).backgroundImage)).toMatch(/^url\("blob:/);
+  expect(reads()).toBe(before + 1);
+
+  // Opening Home from another page while its image is read (only Home and
+  // CSS/index.css, which only Home links, name it): the other page is hidden
+  // meanwhile, so nothing typed into it can reach Home.
+  await page.locator("#page-list .file-link", { hasText: "Physics & Ideas" }).first().click();
+  await frameReady(page);
+  await page.reload();
+  await frameReady(page);
+  let release;
+  const held = new Promise((resolve) => (release = resolve));
+  const blob = (url) => new URL(url).pathname.endsWith(`/git/blobs/${sha}`);
+  await page.route(blob, async (route) => {
+    await held;
+    await route.fallback();
+  });
+  await page.locator("#page-list .file-link", { hasText: "Home" }).first().click();
+  await expect(page.locator("#frame-wrap")).toBeHidden();
+  await expect(page.locator("#stage-message")).toHaveText("Loading Home…");
+  release();
+  await expect(page.locator("#frame-wrap")).toBeVisible();
+  await frameReady(page);
+  await expect(image).toHaveAttribute("src", /^blob:/);
+  await expect(page.locator("#stage-message")).toHaveText("");
+});
+
+// The edits branch, made from main as the editor's first Save makes it.
+const makeEdits = (fake) =>
+  fake.fetch(`https://api.github.com/repos/${TARGET.owner}/${TARGET.repo}/git/refs`, {
+    method: "POST",
+    headers: { Authorization: "Bearer ghu_test", "Content-Type": "application/json" },
+    body: JSON.stringify({ ref: "refs/heads/edits", sha: fake.head("main") }),
+  });
+
+test("saved media is found by its name: from a stylesheet's own folder, and percent-encoded", async ({ page }) => {
+  const fake = await createFake();
+  await openEditor(page, fake);
+  await makeEdits(fake);
+  const figure = '<img src="/Images/my%20photo.png" alt="Mine" width="24" height="24">';
+  await fake.commitAs("edits", {
+    "Images/my photo.png": "pixels one",
+    "CSS/hero.png": "pixels two",
+    "index.html": fake.fileAt("main", "index.html").replace(LINE, `${LINE}\n${figure}`),
+    "CSS/index.css": "main { background-image: url(hero.png); }\n",
+  });
+  await page.reload();
+  await frameReady(page);
+  await expect(frame(page).locator('img[alt="Mine"]')).toHaveAttribute("src", /^blob:/);
+  const main = frame(page).locator("main");
+  await expect.poll(() => main.evaluate((element) => element.ownerDocument.defaultView.getComputedStyle(element).backgroundImage)).toMatch(/^url\("blob:/);
+});
+
+test("a page Claude changed to name saved media isn't drawn over another page Tom opened while the media was read", async ({ page }) => {
+  const fake = await createFake();
+  const figure = '<img src="/Images/later.png" alt="Later" width="24" height="24">';
+  const anthropic = createFakeAnthropic({
+    turns: [
+      { content: [{ type: "tool_use", id: "toolu_1", name: "str_replace_based_edit_tool", input: { command: "str_replace", path: "index.html", old_str: LINE, new_str: `${LINE}\n${figure}` } }], stop_reason: "tool_use" },
+      { content: [{ type: "text", text: "Added the picture." }], stop_reason: "end_turn" },
+    ],
+  });
+  await openEditor(page, fake, { beforeLoad: (page) => routeClaude(page, anthropic) });
+  // Saved on edits from another device, not yet published, and named by no page yet.
+  await makeEdits(fake);
+  await fake.commitAs("edits", { "Images/later.png": "pixels" });
+  await page.reload();
+  await frameReady(page);
+  let release;
+  let asked;
+  const held = new Promise((resolve) => (release = resolve));
+  const reading = new Promise((resolve) => (asked = resolve));
+  const sha = await gitBlobSha("pixels");
+  await page.route((url) => new URL(url).pathname.endsWith(`/git/blobs/${sha}`), async (route) => {
+    asked();
+    await held;
+    await route.fallback();
+  });
+  await page.locator("#claude-button").click();
+  await send(page, "Add the later picture to the intro.");
+  await reading;
+  // While Home's picture is read, Tom opens another page, which is drawn.
+  await page.locator("#page-list .file-link", { hasText: "Physics & Ideas" }).first().click();
+  await frameReady(page);
+  release();
+  await expect(page.locator(".claude-item--assistant .claude-text").last()).toHaveText("Added the picture.");
+  await frameReady(page);
+  await expect(frame(page).locator('img[alt="Later"]')).toHaveCount(0);
+  await expect(page.locator('#page-list [aria-current="page"]')).toContainText("Physics & Ideas");
+});
+
 test("Save's checks judge the site as the commit leaves it: a link to a page still waiting for review is missing", async ({ page }) => {
   const fake = await createFake();
   const edit = (id, input) => ({ type: "tool_use", id, name: "str_replace_based_edit_tool", input });
