@@ -12,10 +12,30 @@
 //   tab's older than a month (a tab closed with them unsaved). A duplicated
 //   tab (editor.js's claimTab) starts with a copy of the files of the tab it
 //   came from, under its own id, as its working copies start as theirs.
+//
+// A record keeps its blob as a Blob where IndexedDB takes one (Chromium,
+// Firefox). WebKit can refuse a Blob in a record ("Error preparing Blob/File
+// data to be stored", as Safari's private browsing long did, and Playwright's
+// WebKit does), so a refused record is put again with its bytes as an
+// ArrayBuffer (`bytes`, `bytesType`), and read back as a Blob.
 
 const DATABASE = "siteEditor.files";
 const STORES = ["uploads", "working"];
 const ABANDONED_MS = 30 * 24 * 60 * 60 * 1000;
+
+// A record with its blob as bytes, or null when it has no blob.
+async function asBytes(record) {
+  if (!(record.blob instanceof Blob)) return null;
+  const { blob, ...rest } = record;
+  return { ...rest, bytes: await blob.arrayBuffer(), bytesType: blob.type };
+}
+
+// A stored record as the editor uses it: its blob a Blob, however it was kept.
+function asRecord(found) {
+  if (!found || !(found.bytes instanceof ArrayBuffer)) return found;
+  const { bytes, bytesType, ...rest } = found;
+  return { ...rest, blob: new Blob([bytes], { type: bytesType }) };
+}
 
 // tab: this tab's id, or a promise of { id, copyOf } (copyOf: the tab whose
 // files to start with).
@@ -90,7 +110,7 @@ export function createFileStore({ indexedDB = globalThis.indexedDB, target, tab,
         const prefix = (await claimed)[name];
         try {
           const found = await run(name, "readonly", (store) => store.get(prefix + key));
-          if (found !== undefined) return found;
+          if (found !== undefined) return asRecord(found);
         } catch {
           // Fall back to what this tab holds.
         }
@@ -105,7 +125,15 @@ export function createFileStore({ indexedDB = globalThis.indexedDB, target, tab,
           await run(name, "readwrite", (store) => store.put(record, prefix + key));
           return Boolean(await open());
         } catch {
-          return false;
+          // A Blob refused (see the top of this file): its bytes instead.
+          try {
+            const bytes = await asBytes(record);
+            if (!bytes) return false;
+            await run(name, "readwrite", (store) => store.put(bytes, prefix + key));
+            return true;
+          } catch {
+            return false;
+          }
         }
       },
       async remove(key) {
