@@ -163,24 +163,52 @@ test("a result names its request and the next page; a long list is cut to whole 
   const found = JSON.parse(githubResult(search, { total_count: 50, items: big }).split("\n")[1]);
   assert.equal(found.total_count, 50);
   assert.ok(found.items.length < 50);
-  // Anything else at the limit.
-  const one = githubResult(githubRequest({ path: `${REPO}/readme` }), { content: "x".repeat(MAX_GITHUB_CHARS + 10) }).split("\n");
-  assert.equal(one[1].length, MAX_GITHUB_CHARS + 1);
-  assert.equal(one[2], "Cut at 100,000 characters.");
+  // One item too long by itself (a large diff's patch) is still sent, its long text cut, not dropped.
+  const files = githubRequest({ path: `${REPO}/pulls/7/files` });
+  const huge = [{ filename: "big.js", status: "modified", patch: "y".repeat(MAX_GITHUB_CHARS * 2) }, { filename: "small.js", patch: "z" }];
+  const lines = githubResult(files, huge).split("\n");
+  const sent = JSON.parse(lines[1]);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].filename, "big.js");
+  assert.equal(sent[0].status, "modified");
+  assert.ok(sent[0].patch.endsWith("… (cut)"));
+  assert.ok(lines[1].length <= MAX_GITHUB_CHARS);
+  assert.equal(lines[2], 'Only the first of the 2 items fit, with its long text cut ("… (cut)"): read the others with per_page 1 and the next pages.');
+  // Anything else has its long text cut, and stays JSON.
+  const one = githubResult(githubRequest({ path: `${REPO}/readme` }), { name: "README.md", content: "x".repeat(MAX_GITHUB_CHARS + 10) }).split("\n");
+  assert.ok(one[1].length <= MAX_GITHUB_CHARS);
+  assert.equal(JSON.parse(one[1]).name, "README.md");
+  assert.equal(one[2], 'Long text in it was cut to fit ("… (cut)").');
+  // Past that, at the limit.
+  const many = Object.fromEntries(Array.from({ length: 30_000 }, (_, index) => [`k${index}`, index]));
+  const raw = githubResult(githubRequest({ path: `${REPO}/readme` }), many).split("\n");
+  assert.equal(raw[1].length, MAX_GITHUB_CHARS + 1);
+  assert.equal(raw[2], "Cut at 100,000 characters.");
 });
 
 test("the site's private files shown by GitHub are named, in either site repository only", () => {
   const contents = (repo, file) => githubRequest({ path: `repos/${repo}/contents/${file}` });
-  assert.deepEqual(privateFilesShown(contents(SITES[0], "docs/record.md"), { path: "docs/record.md" }, SITES), ["docs/record.md"]);
-  assert.deepEqual(privateFilesShown(contents("thomaswcode/thomaswcode.github.io", "docs/blog-sources/a.md"), { path: "docs/blog-sources/a.md" }, SITES), ["docs/blog-sources/a.md"]);
-  assert.deepEqual(privateFilesShown(contents(SITES[0], "docs"), [{ path: "docs/record.md" }], SITES), [], "a folder's listing shows no text");
-  assert.deepEqual(privateFilesShown(contents(SITES[0], "index.html"), { path: "index.html" }, SITES), []);
-  assert.deepEqual(privateFilesShown(contents("example-org/example-project", "docs/record.md"), { path: "docs/record.md" }, SITES), []);
+  const file = (path) => ({ type: "file", path, encoding: "base64", content: "IyBSZWNvcmQK" });
+  assert.deepEqual(privateFilesShown(contents(SITES[0], "docs/record.md"), file("docs/record.md"), SITES), ["docs/record.md"]);
+  assert.deepEqual(privateFilesShown(contents("thomaswcode/thomaswcode.github.io", "docs/blog-sources/a.md"), file("docs/blog-sources/a.md"), SITES), ["docs/blog-sources/a.md"]);
+  assert.deepEqual(privateFilesShown(contents(SITES[0], "docs"), [{ type: "file", path: "docs/record.md", size: 9 }], SITES), [], "a folder's listing shows no text");
+  assert.deepEqual(privateFilesShown(contents(SITES[0], "index.html"), file("index.html"), SITES), []);
+  assert.deepEqual(privateFilesShown(contents("example-org/example-project", "docs/record.md"), file("docs/record.md"), SITES), []);
+  // A diff shows a file's text in its patch; one without a patch (too large, binary) shows none.
   const diff = githubRequest({ path: `repos/${SITES[1]}/compare/main...edits` });
-  const files = [{ filename: "docs/record.md" }, { filename: "index.html" }, { filename: "docs/record.md" }];
+  const files = [{ filename: "docs/record.md", patch: "@@ -1 +1 @@\n-a\n+b" }, { filename: "index.html", patch: "@@" }, { filename: "docs/blog-sources/b.md" }];
   assert.deepEqual(privateFilesShown(diff, { files }, SITES), ["docs/record.md"]);
   assert.deepEqual(privateFilesShown(githubRequest({ path: `repos/${SITES[0]}/pulls/3/files` }), files, SITES), ["docs/record.md"]);
   assert.deepEqual(privateFilesShown(githubRequest({ path: `repos/${SITES[0]}/issues/3` }), { body: "docs/record.md" }, SITES), []);
+  // A review comment carries the lines it was made on (Codex, PR #38).
+  const comments = [{ path: "docs/blog-sources/a.md", diff_hunk: "@@ -1 +1 @@\n+private line", body: "Typo." }, { path: "index.html", diff_hunk: "@@" }];
+  assert.deepEqual(privateFilesShown(githubRequest({ path: `repos/${SITES[0]}/pulls/3/comments` }), comments, SITES), ["docs/blog-sources/a.md"]);
+  assert.deepEqual(privateFilesShown(githubRequest({ path: `repos/${SITES[0]}/pulls/comments` }), comments, SITES), ["docs/blog-sources/a.md"]);
+  // Tom's activity: only the events in a site repository count.
+  const event = (repo) => ({ type: "PullRequestReviewCommentEvent", repo: { name: repo }, payload: { comment: comments[0] } });
+  const activity = githubRequest({ path: "users/ThomasWCode/events/public" });
+  assert.deepEqual(privateFilesShown(activity, [event("example-org/example-project")], SITES), []);
+  assert.deepEqual(privateFilesShown(activity, [event("example-org/example-project"), event(SITES[1])], SITES), ["docs/blog-sources/a.md"]);
 });
 
 test("a github call reads as one line", () => {

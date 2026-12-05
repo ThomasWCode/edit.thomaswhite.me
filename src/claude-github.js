@@ -206,8 +206,28 @@ function decodeContent(base64) {
   }
 }
 
+// A string over `cap` characters cut to it, anywhere in `value`.
+function capStrings(value, cap) {
+  if (typeof value === "string") return value.length > cap ? `${value.slice(0, cap)}… (cut)` : value;
+  if (Array.isArray(value)) return value.map((item) => capStrings(item, cap));
+  if (isPlain(value)) return Object.fromEntries(Object.entries(value).map(([name, item]) => [name, capStrings(item, cap)]));
+  return value;
+}
+
+// `value` with its long strings cut, shorter each time, until its JSON fits in
+// `room` characters; null if even short strings don't fit.
+function shrink(value, room) {
+  for (let cap = 20_000; cap >= 50; cap = Math.floor(cap / 2)) {
+    const cut = capStrings(value, cap);
+    if (JSON.stringify(cut).length <= room) return cut;
+  }
+  return null;
+}
+
 // The tool result's text: the request, the JSON, and how to get more. A list
-// too long to send is cut to its first whole items; anything else at the limit.
+// too long to send is cut to its first whole items, or to its first item with
+// its long text cut when that alone is too long (a large diff's patch); anything
+// else has its long text cut, and only past that is it cut at the limit.
 export function githubResult(request, data, { next = false, anonymous = false } = {}) {
   const trimmed = trimGitHub(data);
   const page = Number(new URLSearchParams(request.url.split("?")[1] || "").get("page") || 1);
@@ -219,36 +239,58 @@ export function githubResult(request, data, { next = false, anonymous = false } 
     const list = Array.isArray(trimmed) ? trimmed : Array.isArray(trimmed?.items) ? trimmed.items : null;
     if (list) {
       const kept = [];
-      let size = 2;
+      // Room for the list's brackets, and a search's other fields.
+      let size = Array.isArray(trimmed) ? 2 : JSON.stringify({ ...trimmed, items: [] }).length;
       for (const item of list) {
         const text = JSON.stringify(item);
         if (size + text.length + 1 > MAX_GITHUB_CHARS) break;
         kept.push(item);
         size += text.length + 1;
       }
+      const first = kept.length ? null : shrink(list[0], MAX_GITHUB_CHARS - size);
+      if (first) kept.push(first);
       body = JSON.stringify(Array.isArray(trimmed) ? kept : { ...trimmed, items: kept });
-      notes.push(`Only the first ${kept.length} of the ${list.length} items fit: ask for a smaller per_page.`);
+      notes.push(
+        first
+          ? `Only the first of the ${list.length} items fit, with its long text cut ("… (cut)"): read the others with per_page 1 and the next pages.`
+          : `Only the first ${kept.length} of the ${list.length} items fit: ask for a smaller per_page.`,
+      );
     } else {
-      body = `${body.slice(0, MAX_GITHUB_CHARS)}…`;
-      notes.push(`Cut at ${MAX_GITHUB_CHARS.toLocaleString("en-GB")} characters.`);
+      const cut = shrink(trimmed, MAX_GITHUB_CHARS);
+      if (cut) {
+        body = JSON.stringify(cut);
+        notes.push(`Long text in it was cut to fit ("… (cut)").`);
+      } else {
+        body = `${body.slice(0, MAX_GITHUB_CHARS)}…`;
+        notes.push(`Cut at ${MAX_GITHUB_CHARS.toLocaleString("en-GB")} characters.`);
+      }
     }
   }
   return [head, body, ...notes].join("\n");
 }
 
-// The site's private files (the Record, the blog sources) a result showed,
-// for a site repository only: a file's contents, or a diff that touches one.
+// Fields that carry a file's own text: its contents, a diff's patch, the
+// lines a review comment was made on.
+const FILE_TEXT = ["content", "patch", "diff_hunk"];
+
+// The site's private files (the Record, the blog sources) a result showed, in
+// either site repository: any object naming one (`path` or `filename`) that
+// carries its text, such as a file's contents, a diff's patch or a review
+// comment's diff_hunk. In Tom's activity, only the events in a site repository.
 export function privateFilesShown(request, data, siteRepos) {
-  if (!request.repo || !siteRepos.some((repo) => repo.toLowerCase() === request.repo.toLowerCase())) return [];
-  if (request.kind === "contents") {
-    const files = Array.isArray(data) ? [] : [typeof data?.path === "string" ? data.path : request.file];
-    return files.filter((path) => path && isPrivatePath(path));
-  }
-  if (request.kind === "diff") {
-    const files = Array.isArray(data) ? data : Array.isArray(data?.files) ? data.files : [];
-    return [...new Set(files.map((file) => file?.filename).filter((path) => typeof path === "string" && isPrivatePath(path)))];
-  }
-  return [];
+  const isSite = (repo) => typeof repo === "string" && siteRepos.some((site) => site.toLowerCase() === repo.toLowerCase());
+  const found = new Set();
+  const walk = (value) => {
+    if (Array.isArray(value)) return value.forEach(walk);
+    if (!isPlain(value)) return;
+    const path = typeof value.path === "string" ? value.path : typeof value.filename === "string" ? value.filename : null;
+    if (path && isPrivatePath(path) && FILE_TEXT.some((key) => typeof value[key] === "string" && value[key])) found.add(path);
+    Object.values(value).forEach(walk);
+  };
+  if (request.kind === "activity") {
+    for (const event of Array.isArray(data) ? data : []) if (isSite(event?.repo?.name)) walk(event);
+  } else if (isSite(request.repo)) walk(data);
+  return [...found];
 }
 
 // A github call as a line for the conversation.
