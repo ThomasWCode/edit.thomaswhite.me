@@ -125,10 +125,12 @@ export function linkedPaths(model, assetsOrigin) {
 // The preview loads such a stylesheet from a blob: URL, which has no folder
 // for its addresses to resolve against. So each address the site's file
 // would load (in a url(), an @import string or an image-set() string) is
-// made absolute, as the file at `path` on the site resolves it; everything
-// else is kept as written. An address holding a CSS escape, one with a
-// scheme and a fragment alone (url(#id) names the page's own element) are
-// left as they are.
+// made absolute, as the file at `path` on the site resolves it, or, when it
+// names a file the editor shows from its bytes (`localFiles`, by site path:
+// one Claude placed or Prepare media made, not yet on the site), pointed at
+// that file's blob: URL; everything else is kept as written. An address
+// holding a CSS escape, one with a scheme and a fragment alone (url(#id)
+// names the page's own element) are left as they are.
 
 // The index just past the string starting at `start`, or at the newline that
 // ends it unclosed.
@@ -156,14 +158,15 @@ function absoluteAddress(address, base) {
 
 const IDENTIFIER = /(?:[A-Za-z0-9_\-\u0080-￿]|\\[^\n])+/y;
 
-export function styleForFrame(css, path, assetsOrigin) {
+export function styleForFrame(css, path, assetsOrigin, localFiles = new Map()) {
   const base = `${assetsOrigin}/${path}`;
   const splices = [];
   // A string of the site's text as an absolute address, always in double
-  // quotes: a URL's serialisation percent-encodes any " it holds.
+  // quotes: a URL's serialisation percent-encodes any " it holds, and a
+  // blob: URL holds none.
   const swap = (start, end, address) => {
     const href = absoluteAddress(address, base);
-    if (href) splices.push({ start, end, text: `"${href}"` });
+    if (href) splices.push({ start, end, text: `"${localFiles.get(sitePath(href, assetsOrigin)) ?? href}"` });
   };
   const swapString = (start, end) => {
     if (end - start >= 2 && css[end - 1] === css[start]) swap(start, end, css.slice(start + 1, end - 1));

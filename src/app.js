@@ -1124,10 +1124,13 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
   // changed or made (Tom's typing included), or else the text on edits of one
   // saved but not yet published (a path main and edits differ on). Each is a
   // blob: URL of the text with its addresses made absolute (styleForFrame()
-  // in render-copy.js), made again when the text changes.
+  // in render-copy.js), or pointed at the blob: URL of a binary working file
+  // it names, which the site doesn't have yet. It is made again when the text
+  // changes or those files do.
 
   const isStylesheet = (path) => path.endsWith(".css");
-  // Path → { text, url }.
+  // Path → { text, binaries, url }: `binaries` is the binary working files'
+  // blob: URLs it was made with, as text.
   const stylesheets = new Map();
 
   // The text the preview shows for each stylesheet the editor has a copy of.
@@ -1145,15 +1148,16 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
 
   function stylesheetUrls() {
     const held = heldStylesheets();
+    const binaries = JSON.stringify([...binaryUrls]);
     for (const [path, made] of stylesheets) {
-      if (held.get(path) === made.text) continue;
+      if (held.get(path) === made.text && made.binaries === binaries) continue;
       URL.revokeObjectURL(made.url);
       stylesheets.delete(path);
     }
     for (const [path, text] of held) {
       if (stylesheets.has(path)) continue;
-      const blob = new Blob([styleForFrame(text, path, target.assets)], { type: "text/css" });
-      stylesheets.set(path, { text, url: URL.createObjectURL(blob) });
+      const blob = new Blob([styleForFrame(text, path, target.assets, binaryUrls)], { type: "text/css" });
+      stylesheets.set(path, { text, binaries, url: URL.createObjectURL(blob) });
     }
     return new Map([...stylesheets].map(([path, { url }]) => [path, url]));
   }
@@ -1312,6 +1316,9 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
         results.push({ ...output, status: "refused", reason: error.message });
       }
     }
+    // The open page, or a stylesheet it links, may already name a copy made.
+    const shown = current();
+    if (results.some(({ status }) => status === "placed") && shown && shown.kind === "page" && shown.status === "ready") await preview.render(shown.model);
     return { outputs: results, url };
   }
 
