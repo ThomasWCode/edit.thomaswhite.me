@@ -6,7 +6,8 @@
 // What each request costs is shown as it arrives, with the conversation's
 // running total; nothing stops because of cost (decision 7). The conversation
 // is kept in IndexedDB (claude-store.js), so a reload or a sign-in round trip
-// keeps it. Text from Claude is shown as text, never parsed as HTML.
+// keeps it. Text from Claude is shown as text, its `code` in code elements
+// (code-spans.js), never parsed as HTML.
 
 import { isSignedOut } from "./claude-client.js";
 import { addUserTurn, MAX_TOOL_TURNS, runRequest } from "./claude-loop.js";
@@ -14,6 +15,7 @@ import { DEFAULT_EFFORT, DEFAULT_MODEL, EFFORTS, formatDollars, MODELS, modelInf
 import { systemPrompt, toolLine, userContent } from "./claude-prompt.js";
 import { createToolRunner, TOOLS } from "./claude-tools.js";
 import { imagesIn, MAX_CONVERSATION_IMAGES, MAX_REQUEST_IMAGES } from "./claude-uploads.js";
+import { codeSpans } from "./code-spans.js";
 import { button, externalLink, h } from "./dom.js";
 import { searchInWorker } from "./search-runner.js";
 import { checkUpload, prepareUpload } from "./upload-media.js";
@@ -68,6 +70,13 @@ function errorText(error) {
   if (detail) return error.status ? `${detail} (${error.status})` : detail;
   if (error?.name === "APIConnectionError") return "Couldn't reach Anthropic through the sign-in service. Check the connection and try again.";
   return error?.message || String(error);
+}
+
+// Claude's text in `element`, its `code` and fenced blocks as <code>
+// elements (code-spans.js); every piece is set as text.
+function showWithCode(element, text) {
+  element.replaceChildren(...codeSpans(text).map((piece) => (piece.type === "text" ? piece.text : h("code", { class: piece.type === "block" ? "claude-code-block" : "claude-code" }, piece.text))));
+  return element;
 }
 
 function snippet(text, length) {
@@ -281,9 +290,9 @@ export function createClaudePanel({ root, target, workspace, getClient, store, s
       };
     }
     if (item.type === "assistant") {
-      const thinkingText = h("p", { class: "claude-thinking-text" }, item.thinking);
+      const thinkingText = showWithCode(h("p", { class: "claude-thinking-text" }), item.thinking);
       const thinking = h("details", { class: "claude-thinking", hidden: !item.thinking }, h("summary", {}, "Thinking"), thinkingText);
-      const text = h("p", { class: "claude-text" }, item.text);
+      const text = showWithCode(h("p", { class: "claude-text" }), item.text);
       return { element: h("div", { class: "claude-item claude-item--assistant" }, thinking, text), thinking, thinkingText, text };
     }
     if (item.type === "tool") return { element: h("p", { class: `claude-tool${item.error ? " claude-tool--error" : ""}` }, item.line) };
@@ -319,12 +328,19 @@ export function createClaudePanel({ root, target, workspace, getClient, store, s
     if (kind === "thinking") {
       nodes.item.thinking += text;
       nodes.thinking.hidden = false;
-      nodes.thinkingText.append(text);
+      growText(nodes.thinkingText, nodes.item.thinking, text);
     } else {
       nodes.item.text += text;
-      nodes.text.append(text);
+      growText(nodes.text, nodes.item.text, text);
     }
     scrollToEnd(near);
+  }
+
+  // A piece can close a span opened pieces earlier, so text with a backtick
+  // is shown again whole; text without one only grows.
+  function growText(element, whole, added) {
+    if (whole.includes("`")) showWithCode(element, whole);
+    else element.append(added);
   }
 
   const isNearEnd = () => log.scrollHeight - log.scrollTop - log.clientHeight < 40;

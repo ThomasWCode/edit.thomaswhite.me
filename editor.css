@@ -789,6 +789,28 @@ h3 {
   display: none;
 }
 
+/* Claude's `code` and fenced blocks (code-spans.js). */
+.claude-code,
+.claude-code-block {
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--warm);
+  font-family: var(--mono);
+  font-size: 0.8125rem;
+}
+
+.claude-code {
+  padding: 0.05rem 0.3rem;
+}
+
+.claude-code-block {
+  display: block;
+  margin: 0.35rem 0;
+  padding: 0.4rem 0.55rem;
+  overflow-x: auto;
+  white-space: pre;
+}
+
 .claude-quote {
   margin: 0 0 0.4rem;
   padding-left: 0.6rem;

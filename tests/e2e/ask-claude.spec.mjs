@@ -1227,3 +1227,24 @@ test("the history is kept after each round of tools, so a reload mid-request doe
   await expect.poll(roles).toEqual(["user", "assistant", "user"]);
   release();
 });
+
+test("Ask Claude shows `code` and fenced blocks as code, as text, over a reload", async ({ page }) => {
+  const fake = await createFake();
+  const answer = "Run `npm test` first, then:\n```powershell\nnpm run dev\n```\n`<b>x</b>` is text, and a lone ` stays.";
+  const anthropic = createFakeAnthropic({ turns: [{ content: [{ type: "text", text: answer }], stop_reason: "end_turn" }] });
+  await openEditor(page, fake, { beforeLoad: (page) => routeClaude(page, anthropic) });
+  await page.locator("#claude-button").click();
+  await send(page, "How do I test it?");
+
+  const shown = async () => {
+    const text = page.locator(".claude-item--assistant .claude-text").last();
+    await expect(text.locator("code.claude-code")).toHaveText(["npm test", "<b>x</b>"]);
+    await expect(text.locator("code.claude-code-block")).toHaveText("npm run dev");
+    await expect(text.locator("b")).toHaveCount(0);
+    await expect(text).toHaveText("Run npm test first, then:npm run dev<b>x</b> is text, and a lone ` stays.");
+  };
+  await shown();
+  await page.reload();
+  await expect(page.locator("#claude-panel")).toBeVisible();
+  await shown();
+});
