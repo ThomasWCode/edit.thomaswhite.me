@@ -27,10 +27,14 @@ These are the values from the plan. A private App's settings can't be read throu
 - Homepage URL: `https://edit.thomaswhite.me`.
 - Callback URLs: `https://site-editor-auth.thomaswhite.workers.dev/callback` and `http://127.0.0.1:8787/callback` (for `npm run worker:dev`).
 - Expire user authorization tokens: on. Request user authorization (OAuth) during installation: off. Enable Device Flow: off. Webhook: inactive.
-- Repository permissions: Actions read and write (dispatching the baseline and test workflows), Checks read-only, Contents read and write, Metadata read-only, Pull requests read and write, Workflows read and write (moving `edits` up to `main` when `main` has changed a workflow file; `how-it-works.md`, "Security review"). Nothing else; not Pages. Workflows was added after the data-safety audit of 27 September, and granted that day.
+- Repository permissions: Actions read and write (dispatching the baseline and test workflows), Checks read-only, Commit statuses read-only (the `author-check` status), Contents read and write, Metadata read-only, Pull requests read and write (also the `/author-check fix` comment), Workflows read and write (moving `edits` up to `main` when `main` has changed a workflow file; `how-it-works.md`, "Security review"). Nothing else; not Pages. Workflows was added after the data-safety audit of 27 September, and granted that day. Commit statuses was added on 5 December, when Publish began showing the author check: see "Still to do".
 - Where can this GitHub App be installed: only on this account.
 
 ## Still to do
+
+### The Commit statuses permission
+
+Publish reads the `author-check` commit status, which needs Commit statuses (read-only) on the App: GitHub → Settings → Developer settings → GitHub Apps → Homepage Site Editor → Permissions & events → Repository permissions → Commit statuses → Read-only → Save, then accept the new permission at github.com/settings/installations. The preview repository is public, so its statuses can be read without it; the main site's repository is private, so the switch of targets needs it. Until it is granted there, the author check's row says "unknown" and Merge doesn't wait for it (`how-it-works.md`, "Save and Publish").
 
 ### Two settings from the data-safety audit: done
 
