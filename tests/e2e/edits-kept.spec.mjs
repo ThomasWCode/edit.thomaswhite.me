@@ -3,9 +3,7 @@
 // main lacks (at main, or behind it as a pull request merged on GitHub leaves
 // it) must look and behave in the editor exactly as no `edits` branch does.
 import { expect, test } from "@playwright/test";
-import { createFake, frame, openEditor, save, typeAtEnd } from "./support.mjs";
-
-const API = "https://api.github.com/repos/ThomasWCode/ThomasWCode.github.io-revised";
+import { REPO, REPO_API as API, createFake, frame, openEditor, save, typeAtEnd } from "./support.mjs";
 
 async function createEdits(fake) {
   const response = await fake.fetch(
@@ -53,7 +51,7 @@ test("an edits branch holding nothing main lacks behaves in the editor exactly a
     const context = await browser.newContext({ baseURL, viewport });
     const page = await context.newPage();
     await openEditor(page, fake);
-    await expect(page.locator("#status-line")).toHaveText("Editing ThomasWCode/ThomasWCode.github.io-revised.");
+    await expect(page.locator("#status-line")).toHaveText(`Editing ${REPO}.`);
     const opened = await settledView(page);
 
     const main = fake.head("main");

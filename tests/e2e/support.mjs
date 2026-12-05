@@ -5,10 +5,16 @@
 import { expect } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import { createFakeGitHub } from "../../dev/fake-github.js";
+import { activeTarget } from "../../src/config.js";
 
 const FIXTURES = new URL("../fixtures/site/", import.meta.url);
 const WORKER = "https://site-editor-auth.thomaswhite.workers.dev";
 export const USER = { login: "ThomasWCode", id: 172206513 };
+// The editor under test edits the active target (src/config.js), so the fake
+// GitHub and every repository or site address a test names follow it.
+export const TARGET = activeTarget();
+export const REPO = `${TARGET.owner}/${TARGET.repo}`;
+export const REPO_API = `https://api.github.com/repos/${REPO}`;
 
 function fixtureOrPlaceholder(path) {
   try {
@@ -29,7 +35,7 @@ export async function createFake(options = {}) {
       .filter(Boolean)
       .map((path) => [path, fixtureOrPlaceholder(path)]),
   );
-  return createFakeGitHub({ files, tokens: ["ghu_test"], ciReads: 1, workflowReads: 1, ...options });
+  return createFakeGitHub({ owner: TARGET.owner, repo: TARGET.repo, files, tokens: ["ghu_test"], ciReads: 1, workflowReads: 1, ...options });
 }
 
 const cors = (origin) => ({

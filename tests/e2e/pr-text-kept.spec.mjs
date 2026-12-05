@@ -2,9 +2,7 @@
 // the Publish dialog sends a pull request's title and note only if they were
 // changed in it, so a title or note changed on GitHub since it opened stays.
 import { expect, test } from "@playwright/test";
-import { createFake, frame, openEditor, save, typeAtEnd } from "./support.mjs";
-
-const API = "https://api.github.com/repos/ThomasWCode/ThomasWCode.github.io-revised";
+import { REPO_API as API, createFake, frame, openEditor, save, typeAtEnd } from "./support.mjs";
 
 async function editOnGitHub(fake, fields) {
   await fake.fetch(new Request(`${API}/pulls/1`, { method: "PATCH", headers: { Authorization: "Bearer ghu_test", "Content-Type": "application/json" }, body: JSON.stringify(fields) }));

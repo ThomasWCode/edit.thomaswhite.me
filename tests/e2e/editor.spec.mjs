@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { sourceHash } from "../../src/drafting.js";
 import { gitBlobSha } from "../../src/github-client.js";
-import { createFake, frame, frameReady, openEditor, readFixture, save, typeAtEnd } from "./support.mjs";
+import { REPO, TARGET, createFake, frame, frameReady, openEditor, readFixture, save, typeAtEnd } from "./support.mjs";
 
 const treeWrites = (fake) => fake.requests.filter((request) => request.method === "POST" && request.path === "/git/trees");
 
@@ -128,7 +128,7 @@ test("the preview asks the site for its styles and pictures, never the editor's 
   page.on("request", (request) => {
     const url = new URL(request.url());
     if (url.origin === baseURL && !editorPaths.test(url.pathname)) strays.push(url.pathname);
-    if (url.origin === "https://new.thomaswhite.me") site.push(url.pathname);
+    if (url.origin === TARGET.assets) site.push(url.pathname);
   });
   await openEditor(page, fake);
   // Programming has pictures in srcset, which Firefox preloads too.
@@ -610,7 +610,7 @@ test("typing in a block that was never finished survives a reload", async ({ pag
   const anything = frame(page).locator("p", { hasText: "Anything big, small" });
   await typeAtEnd(page, anything, " Or small.");
   await page.waitForTimeout(1200);
-  const mirrored = await page.evaluate(() => JSON.parse(globalThis.sessionStorage.getItem("siteEditor.working.v1:ThomasWCode/ThomasWCode.github.io-revised:index.html")).working);
+  const mirrored = await page.evaluate((repo) => JSON.parse(globalThis.sessionStorage.getItem(`siteEditor.working.v1:${repo}:index.html`)).working, REPO);
   expect(mirrored).toMatch(/<p data-draft="replace" data-draft-of="[0-9a-f]{8}">\s*Anything big, small[^<]*what you need\. Or small\.\s*<\/p>/);
   expect(mirrored).toMatch(/<p>\s*Anything big, small[^<]*what you need\.\s*<\/p>/);
   await page.reload();
