@@ -114,6 +114,55 @@ test("another device's notes are merged in, never overwritten", async ({ page })
   await expect(panel.getByLabel("Note", { exact: true }).nth(1)).toHaveValue("From the phone");
 });
 
+test("a rewording being typed survives another device's note arriving", async ({ page }) => {
+  const { fake, notesFake } = await setup();
+  await openEditor(page, fake);
+  const panel = page.locator("#notes-panel");
+  await page.locator("#notes-button").click();
+  const input = panel.getByLabel("New note");
+  for (const text of ["First", "Second"]) {
+    await input.fill(text);
+    await input.press("Enter");
+  }
+  await expect.poll(saved(notesFake)).toBe("# Notes\n\n- [ ] First\n- [ ] Second\n");
+  // The phone adds a note first in the list; this tab ticks First, which
+  // saves, finds the phone's commit and merges it in, while Second is being reworded.
+  await notesFake.commitAs(branch, { [path]: "# Notes\n\n- [ ] From the phone\n- [ ] First\n- [ ] Second\n" });
+  await panel.getByLabel("Done: First").check();
+  const second = panel.getByLabel("Note", { exact: true }).nth(1);
+  await second.click();
+  await page.keyboard.press("End");
+  await page.keyboard.type(", reworded");
+  await expect(panel.getByLabel("Note", { exact: true })).toHaveCount(3);
+  await expect.poll(saved(notesFake)).toBe("# Notes\n\n- [ ] From the phone\n- [x] First\n- [ ] Second\n");
+  const typing = panel.getByLabel("Note", { exact: true }).nth(2);
+  await expect(typing).toHaveValue("Second, reworded");
+  await expect(typing).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect.poll(saved(notesFake)).toBe("# Notes\n\n- [ ] From the phone\n- [x] First\n- [ ] Second, reworded\n");
+});
+
+test("two tabs' unsaved notes are merged in this browser, not overwritten", async ({ page, context }) => {
+  const fake = await createFake();
+  await openEditor(page, fake);
+  const other = await context.newPage();
+  await openEditor(other, fake);
+  for (const [tab, text] of [[page, "From the first tab"], [other, "From the second tab"]]) {
+    await tab.locator("#notes-button").click();
+    const input = tab.locator("#notes-panel").getByLabel("New note");
+    await input.fill(text);
+    await input.press("Enter");
+  }
+  await expect(page.locator("#notes-panel").getByLabel("Note", { exact: true })).toHaveCount(2);
+  await other.close();
+  await page.reload();
+  await expect(frame(page).locator("h1")).toHaveText("Hi, I’m Tom.");
+  const notes = page.locator("#notes-panel").getByLabel("Note", { exact: true });
+  await expect(notes).toHaveCount(2);
+  await expect(notes.nth(0)).toHaveValue("From the first tab");
+  await expect(notes.nth(1)).toHaveValue("From the second tab");
+});
+
 test("without the App on the editor's repository, notes wait in this browser and say why", async ({ page }) => {
   const fake = await createFake();
   await openEditor(page, fake);

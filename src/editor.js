@@ -13,7 +13,7 @@ import { activeTarget, auth as authOrigins, notes as notesRepo } from "./config.
 import { $ } from "./dom.js";
 import { createFileStore } from "./file-store.js";
 import { createGitHubClient } from "./github-client.js";
-import { createNotes } from "./notes.js";
+import { createNotes, STORAGE_KEY as NOTES_STORAGE_KEY } from "./notes.js";
 import { createSuggester } from "./suggest.js";
 
 const params = new URLSearchParams(location.search);
@@ -147,6 +147,14 @@ async function start() {
     storage: localStorage,
     branch: notesRepo.branch,
     path: notesRepo.path,
+    // Another tab's notes, as it writes them.
+    watchStorage: (listener) => {
+      const onStorage = (event) => {
+        if (event.key === NOTES_STORAGE_KEY && event.newValue !== null) listener();
+      };
+      window.addEventListener("storage", onStorage);
+      return () => window.removeEventListener("storage", onStorage);
+    },
   });
 
   let app = null;

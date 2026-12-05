@@ -3,14 +3,13 @@
 // while open, as Ask Claude does, so the page stays in view beside it.
 
 import { button, h } from "./dom.js";
-import { NOTES_STATES } from "./notes.js";
+import { indexOfNote, NOTES_STATES } from "./notes.js";
 
 export function createNotesPanel({ root, notes, confirm }) {
   const openListeners = new Set();
   let isOpen = false;
   // The item deleted last, for Undo: { index, item }.
   let removed = null;
-  let shownList = null;
 
   const status = h("p", { class: "notes-status", role: "status" });
   const input = h("input", {
@@ -98,56 +97,104 @@ export function createNotesPanel({ root, notes, confirm }) {
     text.style.height = `${text.scrollHeight + text.offsetHeight - text.clientHeight}px`;
   }
 
-  function itemRow(item, index) {
-    const done = h("input", { type: "checkbox", class: "notes-done", "aria-label": `Done: ${item.text}` });
-    done.checked = item.done;
-    done.addEventListener("change", () => {
+  // One row per note, kept from one drawing to the next and updated in place,
+  // so a note being reworded keeps its text box, caret and typing when the
+  // list changes around it (another device's notes merged in, say). A row
+  // names its note by text and occurrence, found again at each click.
+  let rows = new Map();
+  const rowKey = (text, occurrence) => JSON.stringify([text, occurrence]);
+  const indexOf = (row) => indexOfNote(notes.items, row.note, row.occurrence);
+
+  function makeRow(note, occurrence) {
+    const row = { note, occurrence, key: rowKey(note, occurrence) };
+    row.done = h("input", { type: "checkbox", class: "notes-done" });
+    row.done.addEventListener("change", () => {
       removed = null;
-      notes.setDone(index, done.checked);
+      const index = indexOf(row);
+      if (index !== -1) notes.setDone(index, row.done.checked);
     });
     // A text box as tall as its note, which wraps; Enter finishes it, so a
     // note stays one line in the file.
-    const text = h("textarea", { class: "notes-text", "aria-label": "Note", rows: "1", maxlength: "500" });
-    text.value = item.text;
-    text.addEventListener("input", () => fitHeight(text));
-    // A rewording counts once it is finished: Enter or leaving the box.
-    const commit = () => {
-      if (text.value.trim() && text.value !== item.text) notes.setText(index, text.value);
-      else text.value = item.text;
-    };
-    text.addEventListener("change", commit);
-    text.addEventListener("keydown", (event) => {
+    row.text = h("textarea", { class: "notes-text", "aria-label": "Note", rows: "1", maxlength: "500" });
+    row.text.value = note;
+    row.text.addEventListener("input", () => fitHeight(row.text));
+    // A rewording counts once it is finished: Enter or leaving the box. A
+    // note that went meanwhile (deleted on another device) comes back reworded.
+    row.text.addEventListener("change", () => {
+      const value = row.text.value;
+      if (!value.trim() || value === row.note) {
+        row.text.value = row.note;
+        return;
+      }
+      const index = indexOf(row);
+      row.note = value;
+      if (index === -1) notes.add(value);
+      else notes.setText(index, value);
+    });
+    row.text.addEventListener("keydown", (event) => {
       if (event.key === "Enter") {
         event.preventDefault();
-        text.blur();
+        row.text.blur();
       } else if (event.key === "Escape") {
-        text.value = item.text;
-        text.blur();
+        row.text.value = row.note;
+        row.text.blur();
       }
     });
-    const remove = h("button", { type: "button", class: "button button--quiet button--small notes-remove", "aria-label": `Delete “${item.text}”`, title: "Delete this note" }, "×");
-    remove.addEventListener("click", () => {
-      removed = { index, item };
+    row.remove = h("button", { type: "button", class: "button button--quiet button--small notes-remove", title: "Delete this note" }, "×");
+    row.remove.addEventListener("click", () => {
+      const index = indexOf(row);
+      if (index === -1) return;
+      removed = { index, item: notes.items[index] };
       notes.remove(index);
     });
-    return h("li", { class: "notes-item", dataset: { done: item.done ? "true" : "false" } }, done, text, remove);
+    row.element = h("li", { class: "notes-item" }, row.done, row.text, row.remove);
+    return row;
+  }
+
+  function updateRow(row, item) {
+    row.done.checked = item.done;
+    row.done.setAttribute("aria-label", `Done: ${item.text}`);
+    row.remove.setAttribute("aria-label", `Delete “${item.text}”`);
+    row.element.dataset.done = item.done ? "true" : "false";
+  }
+
+  // A row whose text box holds a rewording not yet finished.
+  const isRewording = (row) => row.text === root.ownerDocument.activeElement && row.text.value !== row.note;
+
+  function renderList(items) {
+    const seen = new Map();
+    const wanted = items.map((item) => {
+      const occurrence = seen.get(item.text) || 0;
+      seen.set(item.text, occurrence + 1);
+      const row = rows.get(rowKey(item.text, occurrence)) || makeRow(item.text, occurrence);
+      updateRow(row, item);
+      return row;
+    });
+    // Its note gone or reworded elsewhere, a rewording stays until finished.
+    const editing = [...rows.values()].find((row) => !wanted.includes(row) && isRewording(row));
+    if (editing) wanted.push(editing);
+    rows = new Map(wanted.map((row) => [row.key, row]));
+    // Rows that went are taken out first, so rows that stay don't move (and
+    // a text box being typed in keeps its focus).
+    const keep = new Set(wanted.map((row) => row.element));
+    for (const child of [...list.children]) if (!keep.has(child)) child.remove();
+    wanted.forEach((row, index) => {
+      if (list.children[index] !== row.element) list.insertBefore(row.element, list.children[index] || null);
+    });
   }
 
   function render() {
     renderStatus();
     renderUndo();
     const items = notes.items;
-    const key = JSON.stringify(items);
-    // Drawn again only when the list itself changed, so a status change
-    // doesn't take the caret out of a note being reworded.
-    if (key !== shownList) {
-      shownList = key;
-      list.replaceChildren(...items.map(itemRow));
-    }
+    renderList(items);
     for (const text of list.querySelectorAll(".notes-text")) fitHeight(text);
     empty.hidden = items.length > 0;
     clearButton.hidden = !items.some((item) => item.done);
   }
+
+  // A rewording kept for its text box goes once the box is left.
+  list.addEventListener("focusout", () => setTimeout(render, 0));
 
   notes.onChange(render);
   render();

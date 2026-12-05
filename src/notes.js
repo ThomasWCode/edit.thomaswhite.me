@@ -11,7 +11,7 @@
 
 export const NOTES_HEADING = "# Notes";
 export const NOTES_MESSAGE = "Update notes";
-const STORAGE_KEY = "siteEditor.notes.v1";
+export const STORAGE_KEY = "siteEditor.notes.v1";
 const SAVE_ATTEMPTS = 3;
 
 // One line of text: an item never holds a line break.
@@ -60,6 +60,16 @@ function counts(items) {
   return map;
 }
 
+// Each text's tick states, in the order its occurrences come.
+function doneByOccurrence(items) {
+  const map = new Map();
+  for (const item of items) {
+    if (!map.has(item.text)) map.set(item.text, []);
+    map.get(item.text).push(item.done);
+  }
+  return map;
+}
+
 // Merges this device's list (`mine`) into another device's (`theirs`), both
 // made from `base`. Items are told apart by their text. What this device
 // removed goes, what it added is put after the item it follows here (or
@@ -81,14 +91,18 @@ export function mergeNotes(base, mine, theirs) {
     }
   }
 
-  // Ticked or unticked here: the first item of that text in base and mine.
-  const baseDone = new Map();
-  for (const item of base) if (!baseDone.has(item.text)) baseDone.set(item.text, item.done);
-  const changedDone = new Map();
-  for (const item of mine) {
-    if (baseDone.has(item.text) && !changedDone.has(item.text) && baseDone.get(item.text) !== item.done) changedDone.set(item.text, item.done);
+  // Ticked or unticked here: each occurrence of a text on its own, the nth in
+  // base against the nth here, applied to the nth in the result.
+  const baseDone = doneByOccurrence(base);
+  const mineDone = doneByOccurrence(mine);
+  const resultSeen = new Map();
+  for (const item of result) {
+    const occurrence = resultSeen.get(item.text) || 0;
+    resultSeen.set(item.text, occurrence + 1);
+    const was = baseDone.get(item.text)?.[occurrence];
+    const now = mineDone.get(item.text)?.[occurrence];
+    if (was !== undefined && now !== undefined && was !== now) item.done = now;
   }
-  for (const item of result) if (changedDone.has(item.text)) item.done = changedDone.get(item.text);
 
   // Added here: placed after the item before it here, if the result has it.
   const seen = new Map();
@@ -112,6 +126,19 @@ export function mergeNotes(base, mine, theirs) {
   return result;
 }
 
+// Where the `occurrence`th (from 0) note of `text` is in `items` now, or -1:
+// the panel names a note this way, since another device's notes merged in
+// meanwhile move indexes.
+export function indexOfNote(items, text, occurrence) {
+  let seen = 0;
+  for (let index = 0; index < items.length; index += 1) {
+    if (items[index].text !== text) continue;
+    if (seen === occurrence) return index;
+    seen += 1;
+  }
+  return -1;
+}
+
 // What the panel says about where the notes stand.
 export const NOTES_STATES = {
   loading: "Loading…",
@@ -123,21 +150,39 @@ export const NOTES_STATES = {
 // The notes as one device holds them, synced with GitHub through `client`
 // (github-client.js for the notes repository). `storage` is localStorage (or
 // a stand-in). `delayMs` is how long after the last change a save starts.
-export function createNotes({ client, storage, branch, path, delayMs = 1000, setTimer = setTimeout, clearTimer = clearTimeout }) {
+// `watchStorage(listener)` calls `listener()` when another tab writes
+// STORAGE_KEY (the window's `storage` event) and returns a function that stops.
+export function createNotes({ client, storage, branch, path, delayMs = 1000, setTimer = setTimeout, clearTimer = clearTimeout, watchStorage = null }) {
   const listeners = new Set();
   // `base`: the list and branch head last read from or saved to GitHub
   // (head null: no branch yet); `items`: this device's list.
-  let state = readStored() || { items: [], base: null };
+  let state = parseStored(readStorage()) || { items: [], base: null };
+  // The list as last read from storage: what this tab and the others last
+  // agreed on, so another tab's write is merged against it (not against this
+  // tab's own writes, which the other tab may not have seen).
+  let shared = state.items;
+  let written = readStorage();
   let status = "loading";
   // A problem to show ({ code, message }), or null.
   let problem = null;
   let saving = false;
   let timer = null;
   let loaded = false;
+  // Set at Sign out: nothing is written to storage after it, not even by a
+  // response GitHub sends later.
+  let stopped = false;
 
-  function readStored() {
+  function readStorage() {
     try {
-      const stored = JSON.parse(storage.getItem(STORAGE_KEY) || "null");
+      return storage.getItem(STORAGE_KEY);
+    } catch {
+      return null;
+    }
+  }
+
+  function parseStored(text) {
+    try {
+      const stored = JSON.parse(text || "null");
       if (!stored || !Array.isArray(stored.items)) return null;
       return { items: stored.items, base: stored.base || null };
     } catch {
@@ -146,12 +191,47 @@ export function createNotes({ client, storage, branch, path, delayMs = 1000, set
   }
 
   function store() {
+    if (stopped) return;
+    const text = JSON.stringify(state);
+    if (text === written) return;
     try {
-      storage.setItem(STORAGE_KEY, JSON.stringify(state));
+      storage.setItem(STORAGE_KEY, text);
+      written = text;
     } catch {
       // The list still lives in memory, and saves to GitHub.
     }
   }
+
+  // Another tab wrote its list: its changes since the list both last agreed
+  // on join this tab's, and its GitHub base is the newer one (it wrote last).
+  // What storage holds now is read, not the event's value: events can come
+  // after storage has moved on, and merging a stale one would undo a change.
+  function adopt() {
+    const text = readStorage();
+    if (stopped || text === written) return;
+    const theirs = parseStored(text);
+    if (!theirs) return;
+    written = text;
+    state = { items: mergeNotes(shared, state.items, theirs.items), base: theirs.base || state.base };
+    shared = theirs.items;
+    store();
+    // Saved here too if GitHub lacks it, in case the other tab closes first;
+    // if both save, the second finds GitHub has it already.
+    if (loaded && dirty()) schedule();
+    else if (loaded && !saving && timer === null && !problem) status = "saved";
+    notify();
+  }
+
+  // A save `delayMs` after the last change.
+  function schedule() {
+    status = "unsaved";
+    if (timer !== null) clearTimer(timer);
+    timer = setTimer(() => {
+      timer = null;
+      save();
+    }, delayMs);
+  }
+  const stopWatching = watchStorage ? watchStorage(adopt) : () => {};
 
   const dirty = () => !state.base || !sameItems(state.items, state.base.items);
 
@@ -245,6 +325,7 @@ export function createNotes({ client, storage, branch, path, delayMs = 1000, set
     setStatus("saving");
     try {
       for (let attempt = 1; ; attempt += 1) {
+        if (stopped) return;
         const items = state.items.map((item) => ({ ...item }));
         try {
           await checkPrivate();
@@ -256,6 +337,8 @@ export function createNotes({ client, storage, branch, path, delayMs = 1000, set
           // Another device saved meanwhile: merge its list in and try again.
           if (error && error.code === "not_fast_forward" && attempt < SAVE_ATTEMPTS) {
             takeRemote(await readRemote());
+            // GitHub has every change already (another tab saved them): no commit.
+            if (!dirty()) break;
             continue;
           }
           throw error;
@@ -275,16 +358,7 @@ export function createNotes({ client, storage, branch, path, delayMs = 1000, set
   function change(items) {
     state = { ...state, items: items.map((item) => ({ text: cleanText(item.text), done: Boolean(item.done) })).filter((item) => item.text) };
     store();
-    if (!loaded) {
-      notify();
-      return;
-    }
-    status = "unsaved";
-    if (timer !== null) clearTimer(timer);
-    timer = setTimer(() => {
-      timer = null;
-      save();
-    }, delayMs);
+    if (loaded) schedule();
     notify();
   }
 
@@ -330,8 +404,12 @@ export function createNotes({ client, storage, branch, path, delayMs = 1000, set
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
-    // Sign out: a list GitHub already has leaves this browser; unsaved notes stay.
+    // Sign out: a list GitHub already has leaves this browser; unsaved notes
+    // stay. Nothing is written after it, so a response that comes later, or
+    // another tab's write, can't put the notes back.
     forgetSaved() {
+      stopped = true;
+      stopWatching();
       if (timer !== null) clearTimer(timer);
       timer = null;
       if (!dirty()) {

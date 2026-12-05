@@ -71,6 +71,15 @@ test("merging keeps both devices' notes: removals, additions in place, ticks", (
   assert.deepEqual(mergeNotes([], items("mine"), items("theirs")), items("mine", "theirs"));
 });
 
+test("notes with the same text keep their own ticks through a merge", () => {
+  const list = items("Repeat", "x Repeat", "other");
+  assert.deepEqual(mergeNotes(list, list, list), list);
+  // Unticking the second here unticks only the second there.
+  assert.deepEqual(mergeNotes(list, items("Repeat", "Repeat", "other"), items("Repeat", "x Repeat", "other", "new")), items("Repeat", "Repeat", "other", "new"));
+  // Ticking the first here ticks only the first there.
+  assert.deepEqual(mergeNotes(list, items("x Repeat", "x Repeat", "other"), list), items("x Repeat", "x Repeat", "other"));
+});
+
 test("the first note makes the notes branch with notes.md alone; later saves fast-forward it", async () => {
   const { fake, notes, timers } = await setup();
   await notes.load();
@@ -160,6 +169,80 @@ test("without the App on the editor's repository, notes wait in the browser", as
   // Sign out keeps unsaved notes, and forgets saved ones.
   notes.forgetSaved();
   assert.match(storage.getItem("siteEditor.notes.v1"), /kept/);
+});
+
+// Tabs sharing one localStorage: a write by one reaches the others as the
+// browser's `storage` event does, after the write and not in the writing tab.
+function sharedStorage() {
+  const data = new Map();
+  const watchers = new Set();
+  return {
+    data,
+    forTab() {
+      let own = null;
+      return {
+        getItem: (key) => (data.has(key) ? data.get(key) : null),
+        setItem: (key, value) => {
+          data.set(key, String(value));
+          for (const watcher of watchers) if (watcher !== own) Promise.resolve().then(() => watcher());
+        },
+        removeItem: (key) => data.delete(key),
+        watch: (listener) => {
+          own = listener;
+          watchers.add(listener);
+          return () => watchers.delete(listener);
+        },
+      };
+    },
+  };
+}
+
+test("two tabs' unsaved notes are merged, not overwritten, and a reload has both", async () => {
+  const fake = await createFakeGitHub({ files: new Map([["index.html", "x\n"]]) }); // no notes repository: nothing saves
+  const shared = sharedStorage();
+  const tab = () => {
+    const storage = shared.forTab();
+    const client = createGitHubClient({ target: notesRepo, fetch: fake.fetch, getAccessToken: async () => "mock-token" });
+    return createNotes({ client, storage, branch, path, setTimer: () => 0, clearTimer: () => {}, watchStorage: storage.watch });
+  };
+  const a = tab();
+  const b = tab();
+  a.add("from tab A");
+  b.add("from tab B");
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual(a.items, items("from tab A", "from tab B"));
+  assert.deepEqual(b.items, items("from tab A", "from tab B"));
+  // A deletion in one tab reaches the other too, and isn't undone by its next write.
+  a.remove(0);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  b.add("later in B");
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual(a.items, items("from tab B", "later in B"));
+  assert.deepEqual(tab().items, items("from tab B", "later in B"));
+});
+
+test("a response arriving after sign out doesn't put the notes back in the browser", async () => {
+  const storage = memoryStorage();
+  const first = await setup({ storage });
+  await first.notes.load();
+  first.notes.add("saved");
+  await first.notes.save();
+  // Reloaded: the start-up read waits on GitHub while Tom signs out.
+  let release;
+  const gate = new Promise((resolve) => (release = resolve));
+  const client = createGitHubClient({ target: notesRepo, fetch: first.fake.fetch, getAccessToken: async () => "mock-token" });
+  const slow = { ...client, getBlobText: async (sha) => (await gate, client.getBlobText(sha)) };
+  const notes = createNotes({ client: slow, storage, branch, path, setTimer: () => 0, clearTimer: () => {} });
+  const loading = notes.load();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  notes.forgetSaved();
+  assert.equal(storage.getItem("siteEditor.notes.v1"), null);
+  release();
+  await loading;
+  assert.equal(storage.getItem("siteEditor.notes.v1"), null);
+  // Nor does a change made after it.
+  notes.add("after sign out");
+  assert.equal(storage.getItem("siteEditor.notes.v1"), null);
 });
 
 test("sign out forgets notes GitHub already has", async () => {
