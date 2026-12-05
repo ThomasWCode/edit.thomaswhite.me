@@ -36,6 +36,7 @@ Approved on 25 September 2026 after five clarifying questions. This copy is the 
   - **Update from main** works with or without a pull request;
   - with a pull request open it stays manual, because updating then runs the checks again.
 - 4 December 2026: `/describe` moved from Groq to Claude Sonnet 5.5, with the same codes and privacy rule, and Ask Claude was planned (`ask-claude-plan.md`, decision 6 and its "Status").
+- 5 December 2026: Tom asked for a Notes section, for notes to himself on what to do or change on the site. He chose, from the session's recommendations: notes kept on GitHub so they sync, in `notes.md` on a `notes` branch of this private repository (the App installed on it; the site repository was public for a while, and a branch there would go public with it), a checklist rather than free text, and a panel in the side panel's place opened from the top bar, beside the page. New scope beyond the plan: `how-it-works.md`, "Notes".
 
 ### Where the build differs from this plan
 
