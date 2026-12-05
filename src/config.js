@@ -12,6 +12,10 @@ const shared = {
   branch: "edits",
   // Job names in the site repository's .github/workflows/ci.yml ("Test suite").
   requiredChecks: ["Static contracts and lint", "Browser and visual tests", "Lighthouse budgets"],
+  // The commit status the site's author-check ruleset also requires, posted by
+  // the shared check in ThomasWCode/author-check (the site's author-check.yml).
+  // The fix comment on the pull request, from Tom, runs its fix.
+  authorCheck: { status: "author-check", fixComment: "/author-check fix" },
   ciWorkflow: "ci.yml",
   baselineWorkflow: "update-visual-baselines.yml",
   // Prepare media (src/media-flow.js): the site's workflow, run on a scratch

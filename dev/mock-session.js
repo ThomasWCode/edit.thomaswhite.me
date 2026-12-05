@@ -122,6 +122,10 @@ export async function createMockSession({ target }) {
         fake.settings.conclusions["Browser and visual tests"] = "success";
         say("CI runs started from now pass.");
       }, { small: true }),
+      button("Next push: author check fails", () => {
+        fake.settings.authorCheck = "failure";
+        say("The author check fails on the next pull request or push to it; Fix author check in Publish repairs it.");
+      }, { small: true }),
       button("Merges conflict", () => {
         fake.settings.conflicts = !fake.settings.conflicts;
         say(fake.settings.conflicts ? "The pull request now conflicts with main." : "Conflicts cleared.");

@@ -90,26 +90,38 @@ export function prBody(paths) {
 const isBotCommit = (commit) =>
   [commit.author && commit.author.name, commit.committer && commit.committer.name].includes(BOT_LOGIN);
 
-// The latest run of each required check on a commit.
-export function summariseChecks(runs, required) {
+// The latest run of each required check on a commit, then each required
+// commit status (`statuses`: GitHub's combined status, the latest for each
+// context; null when it couldn't be read, which leaves those "unknown" and
+// out of `passed`, for GitHub's own merge rules to judge). `started` is about
+// the check runs alone: the author check runs by itself on every push.
+export function summariseChecks(runs, required, statuses = [], requiredStatuses = []) {
   const latest = new Map();
   for (const run of runs) {
     const previous = latest.get(run.name);
     if (!previous || run.id > previous.id) latest.set(run.name, run);
   }
-  const checks = required.map((name) => {
+  const ran = required.map((name) => {
     const run = latest.get(name);
     if (!run) return { name, state: "waiting", url: null };
     if (run.status !== "completed") return { name, state: "running", url: run.html_url || null };
     const good = ["success", "neutral", "skipped"].includes(run.conclusion);
     return { name, state: good ? "passed" : "failed", conclusion: run.conclusion, url: run.html_url || run.details_url || null };
   });
+  const posted = requiredStatuses.map((name) => {
+    if (!statuses) return { name, status: true, state: "unknown", url: null };
+    const status = statuses.find((item) => item.context === name);
+    if (!status) return { name, status: true, state: "waiting", url: null };
+    const state = status.state === "success" ? "passed" : status.state === "pending" ? "running" : "failed";
+    return { name, status: true, state, conclusion: status.state, description: status.description || "", url: status.target_url || null };
+  });
+  const checks = [...ran, ...posted];
   const failed = checks.filter((check) => check.state === "failed");
   return {
     checks,
     failed,
-    passed: checks.every((check) => check.state === "passed"),
-    started: checks.some((check) => check.state !== "waiting"),
+    passed: checks.every((check) => check.state === "passed" || check.state === "unknown"),
+    started: ran.some((check) => check.state !== "waiting"),
   };
 }
 
@@ -133,6 +145,10 @@ export function createPublishFlow({ client, target, sleep = (ms) => new Promise(
     changedImages: [],
     canRefreshScreenshots: false,
     canStartChecks: false,
+    // "fix" or "run" when the author check failed or never ran (refreshChecks).
+    authorCheckAction: null,
+    // The pull request head the author check's fix was asked for on.
+    authorFixSha: null,
     mergedSha: null,
     deploy: null,
   };
@@ -440,7 +456,7 @@ export function createPublishFlow({ client, target, sleep = (ms) => new Promise(
       } catch {
         notice = "Saved. GitHub didn't answer a follow-up request, so the branch summary may be behind until the next refresh.";
       }
-      set(pr ? { pr, phase: "checking", checks: [], checkedSha: null, notice } : { phase: "ready", notice });
+      set(pr ? { pr, phase: "checking", checks: [], checkedSha: null, authorCheckAction: null, notice } : { phase: "ready", notice });
       return { sha, files: new Map(newShas) };
     });
   }
@@ -513,7 +529,7 @@ export function createPublishFlow({ client, target, sleep = (ms) => new Promise(
         // Commits pushed by the baseline workflow's GITHUB_TOKEN start no workflow.
         if (movedByBot) await client.dispatchWorkflow(target.ciWorkflow, target.branch);
       }
-      set({ pr, phase: "checking", checks: [], checkedSha: null, notice: "Waiting for the checks (about fifteen minutes)." });
+      set({ pr, phase: "checking", checks: [], checkedSha: null, authorCheckAction: null, notice: "Waiting for the checks (about fifteen minutes)." });
       return { published: true, pr };
     });
   }
@@ -547,13 +563,33 @@ export function createPublishFlow({ client, target, sleep = (ms) => new Promise(
       return state;
     }
     const runs = await client.listCheckRuns(pr.head.sha);
-    const summary = summariseChecks(runs, target.requiredChecks);
+    const authorName = target.authorCheck.status;
+    let statuses;
+    try {
+      statuses = await client.listStatuses(pr.head.sha);
+    } catch (error) {
+      // Without the App's Commit statuses permission (a private site
+      // repository) the author check can't be read; the rest still can.
+      // GitHub may answer 404 rather than 403 to hide it: the head was just
+      // read from the pull request, so a 404 can't mean the commit is gone.
+      if (!(error instanceof GitHubError) || ![403, 404].includes(error.status) || error.code === "rate_limited") throw error;
+      statuses = null;
+    }
+    const summary = summariseChecks(runs, target.requiredChecks, statuses, [authorName]);
     await readBranchState();
     const conflicted = pr.mergeable === false;
     const browserFailed = summary.failed.some((check) => /browser|visual/i.test(check.name));
+    const author = summary.checks.find((check) => check.status && check.name === authorName);
+    const ciDone = summary.checks.every((check) => check.status || check.state === "passed" || check.state === "failed");
+    // A failed author check gets its fix; a missing one, once CI is done, a
+    // run: a commit the baseline bot pushed starts no workflow, the author
+    // check's included. Not again on a head the fix was already asked for.
+    const authorAction =
+      pr.head.sha === state.authorFixSha ? null : author.state === "failed" ? "fix" : author.state === "waiting" && summary.started && ciDone ? "run" : null;
     let phase = "checking";
     if (conflicted || summary.failed.length) phase = "attention";
     else if (summary.passed && pr.mergeable === true) phase = "publishable";
+    const failedWords = summary.failed.map((check) => (check === author && author.description ? `${check.name} (${author.description})` : check.name)).join(" and ");
     set({
       pr,
       checks: summary.checks,
@@ -562,13 +598,26 @@ export function createPublishFlow({ client, target, sleep = (ms) => new Promise(
       phase: state.busy ? state.phase : phase,
       canRefreshScreenshots: browserFailed && baselineChanged(),
       canStartChecks: !summary.started,
+      authorCheckAction: authorAction,
       notice: conflicted
         ? "This conflicts with main. Resolve it on the edits branch in a Claude session."
         : summary.failed.length
-          ? `${summary.failed.map((check) => check.name).join(" and ")} failed.`
-          : summary.passed
-            ? "All checks passed."
-            : "Waiting for the checks.",
+          ? `${failedWords} failed.${
+              authorAction === "fix"
+                ? " Fix author check asks its fix to repair it."
+                : author.state === "failed"
+                  ? " Its fix was asked for: its comment on the pull request says what it did, or what's left to fix by hand."
+                  : ""
+            }`
+          : authorAction === "run"
+            ? `${authorName} hasn't run on this commit (a commit by the baseline bot starts no workflow): Run author check starts it.`
+            : summary.passed
+              ? author.state === "unknown"
+                ? `All checks passed, but ${authorName} couldn't be read: the GitHub App needs Commit statuses (read). GitHub still refuses the merge if it failed.`
+                : "All checks passed."
+              : pr.head.sha === state.authorFixSha && author.state !== "passed"
+                ? `Asked for the ${authorName} fix: it answers on the pull request in a minute or two.`
+                : "Waiting for the checks.",
     });
     return state;
   }
@@ -657,7 +706,7 @@ export function createPublishFlow({ client, target, sleep = (ms) => new Promise(
       }
       if (!head) throw new GitHubError({ status: 404, code: "not_found", message: `${target.branch} was not found.` });
       const { files } = await client.getCommitTree(head);
-      set({ head, files, phase: "checking", checks: [], checkedSha: null, notice: "Brought in main's changes; the checks run again." });
+      set({ head, files, phase: "checking", checks: [], checkedSha: null, authorCheckAction: null, notice: "Brought in main's changes; the checks run again." });
       await readBranchState();
       return { updated: true, head };
     });
@@ -669,7 +718,7 @@ export function createPublishFlow({ client, target, sleep = (ms) => new Promise(
     return exclusive(async () => {
       await runBaselines();
       await client.dispatchWorkflow(target.ciWorkflow, target.branch);
-      set({ phase: "checking", checks: [], checkedSha: null, canRefreshScreenshots: false, notice: "New screenshots committed; the checks run again." });
+      set({ phase: "checking", checks: [], checkedSha: null, authorCheckAction: null, canRefreshScreenshots: false, notice: "New screenshots committed; the checks run again." });
     });
   }
 
@@ -678,6 +727,24 @@ export function createPublishFlow({ client, target, sleep = (ms) => new Promise(
     return exclusive(async () => {
       await client.dispatchWorkflow(target.ciWorkflow, target.branch);
       set({ canStartChecks: false, notice: "Started the checks." });
+    });
+  }
+
+  // Comments the author check's fix comment on the pull request, as Tom: the
+  // site's author-check.yml then runs ThomasWCode/author-check's fix. It
+  // rewrites the pull request's commits that fail the check (the same files,
+  // with the allowed identity), force-pushes edits with a lease (a save made
+  // meanwhile stops it, never lost), says what it did in a comment, and checks
+  // again. With nothing to fix it only checks again. Its push starts no CI:
+  // Start checks then runs the checks on the new head.
+  async function fixAuthorCheck() {
+    return exclusive(async () => {
+      await client.commentOnPr(state.pr.number, target.authorCheck.fixComment);
+      set({
+        authorCheckAction: null,
+        authorFixSha: state.pr.head.sha,
+        notice: `Asked for the ${target.authorCheck.status} fix: it answers on the pull request in a minute or two.`,
+      });
     });
   }
 
@@ -705,5 +772,6 @@ export function createPublishFlow({ client, target, sleep = (ms) => new Promise(
     updateFromMain,
     refreshScreenshots,
     startChecks,
+    fixAuthorCheck,
   };
 }

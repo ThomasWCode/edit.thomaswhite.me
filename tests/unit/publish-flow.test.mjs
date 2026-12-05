@@ -284,6 +284,14 @@ test("a failed browser job on a captured page offers new screenshots; a conflict
 
   fake.settings.conclusions["Browser and visual tests"] = "success";
   await flow.refreshScreenshots();
+  // The bot's commit starts no workflow, the author check's included: once CI
+  // is done, Run author check asks for it.
+  assert.equal(fake.statuses(fake.head("edits")).length, 0);
+  assert.equal(await untilSettled(flow), "checking");
+  assert.equal(flow.state.authorCheckAction, "run");
+  assert.match(flow.state.notice, /author-check hasn't run on this commit/);
+  await flow.fixAuthorCheck();
+  assert.equal(fake.comments(1).at(-1).body, "**author-check fix**\n\n- Nothing needed fixing.\n");
   assert.equal(await untilSettled(flow), "publishable");
 
   const second = await setup();
@@ -293,6 +301,58 @@ test("a failed browser job on a captured page offers new screenshots; a conflict
   second.fake.settings.conflicts = true;
   assert.equal(await untilSettled(second.flow), "attention");
   assert.match(second.flow.state.notice, /Claude/);
+});
+
+test("a failed author check is a check like CI's, and Fix author check comments its fix on the pull request", async () => {
+  const { fake, flow } = await setup();
+  const loaded = await flow.load();
+  fake.settings.authorCheck = "failure";
+  await flow.save([await change("physics.html", "Thinking about things", "Thinking!", loaded.files.get("physics.html"), fake)], "one");
+  await flow.publish();
+  assert.equal(await untilSettled(flow), "attention");
+  const author = flow.state.checks.at(-1);
+  assert.deepEqual([author.name, author.state], ["author-check", "failed"]);
+  assert.match(author.description, /author is/);
+  assert.match(flow.state.notice, /^author-check \(1 problem\(s\): .*\) failed\. Fix author check asks its fix to repair it\.$/);
+  assert.equal(flow.state.authorCheckAction, "fix");
+
+  const before = fake.head("edits");
+  const runs = fake.checkRuns().length;
+  await flow.fixAuthorCheck();
+  assert.deepEqual(fake.comments(1).map((comment) => comment.body)[0], "/author-check fix", "one comment, as Tom, with exactly the fix's words");
+  assert.equal(fake.comments(1)[0].login, "ThomasWCode");
+  assert.equal(flow.state.authorCheckAction, null, "not offered again for the head it was asked for");
+  assert.notEqual(fake.head("edits"), before, "the fix rewrote the head");
+  assert.equal(fake.fileAt("edits", "physics.html"), fake.fileAt(before, "physics.html"), "with the same files");
+  assert.equal(fake.checkRuns().length, runs, "its push starts no CI");
+
+  await flow.refreshChecks();
+  assert.equal(flow.state.checks.at(-1).state, "passed");
+  assert.equal(flow.state.canStartChecks, true, "Start checks runs CI on the rewritten head");
+  await flow.startChecks();
+  assert.equal(await untilSettled(flow), "publishable");
+
+  // A save made after the fix lands on the rewritten edits.
+  await flow.save([await change("physics.html", "Thinking!", "Thinking again", flow.state.files.get("physics.html"), fake, "edits")], "two");
+  assert.match(fake.fileAt("edits", "physics.html"), /Thinking again/);
+});
+
+test("an author check that can't be read (no Commit statuses permission: 403, or 404 to hide it) doesn't stop the rest", async () => {
+  for (const [status, message] of [[403, "Resource not accessible by integration"], [404, "Not Found"]]) {
+    const { fake, flow } = await setup({
+      wrapFetch: (fetch) => async (url, init = {}) =>
+        /\/commits\/[0-9a-f]+\/status/.test(String(url))
+          ? new Response(JSON.stringify({ message }), { status, headers: { "Content-Type": "application/json" } })
+          : fetch(url, init),
+    });
+    const loaded = await flow.load();
+    await flow.save([await change("physics.html", "Thinking about things", "Thinking!", loaded.files.get("physics.html"), fake)], "one");
+    await flow.publish();
+    assert.equal(await untilSettled(flow), "publishable", `${status}: GitHub's own rules still refuse a merge it fails`);
+    assert.equal(flow.state.checks.at(-1).state, "unknown");
+    assert.match(flow.state.notice, /couldn't be read: the GitHub App needs Commit statuses \(read\)/);
+    assert.equal(flow.state.authorCheckAction, null);
+  }
 });
 
 test("the merge is refused, and checks re-read, when the head moved after they passed", async () => {
@@ -745,5 +805,13 @@ test("summariseChecks takes each check's latest run and ignores others", () => {
   assert.deepEqual(summary.checks.map((check) => check.state), ["passed", "running", "waiting"]);
   assert.equal(summary.passed, false);
   assert.equal(summary.started, true);
+
+  const statuses = [{ context: "author-check", state: "failure", description: "1 problem(s)", target_url: "https://example.test/run" }, { context: "other", state: "success" }];
+  const withStatus = summariseChecks([], target.requiredChecks, statuses, ["author-check"]);
+  assert.deepEqual(withStatus.checks.at(-1), { name: "author-check", status: true, state: "failed", conclusion: "failure", description: "1 problem(s)", url: "https://example.test/run" });
+  assert.equal(withStatus.started, false, "a status alone isn't the checks starting");
+  assert.equal(summariseChecks([], [], [{ context: "author-check", state: "pending" }], ["author-check"]).checks[0].state, "running");
+  assert.equal(summariseChecks([], [], [], ["author-check"]).checks[0].state, "waiting");
+  assert.equal(summariseChecks([], [], null, ["author-check"]).passed, true, "unreadable is left to GitHub");
   assert.match(prBody(["index.html", "docs/record.md"]), /Pages changed:\n\n- `index\.html`\n\nOther files:\n\n- `docs\/record\.md`/);
 });
