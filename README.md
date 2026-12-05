@@ -16,7 +16,7 @@ The editor targets the preview site (`new.thomaswhite.me`, repository `ThomasWCo
 | --- | --- |
 | `npm ci` | Installs the pinned development tools (nothing is served from `node_modules`). |
 | `npm run dev` | Serves the editor at `http://127.0.0.1:4174/`; `?mock=1` uses an in-memory GitHub, no sign-in. |
-| `npm test` | Lint, unit tests and the Chromium browser suite. |
+| `npm test` | Lint, unit tests and the Chromium browser suite (its server on `PORT`, 4174 by default). |
 | `npm run test:e2e:all` | The browser suite in Chromium, Firefox and WebKit. |
 | `npm run worker:dev` / `npm run worker:deploy` | Runs or deploys the sign-in Worker. |
 | `npm run vendor` | Rebuilds `vendor/parse5.js` after a parse5 or entities upgrade, and `vendor/anthropic-sdk.js` with its licence file after an `@anthropic-ai/sdk` upgrade. |
