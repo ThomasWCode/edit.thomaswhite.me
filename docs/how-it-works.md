@@ -9,7 +9,7 @@ What was built, in enough detail to change it safely. The approved plan is [`pla
 | Editor site | this repository, published by GitHub Pages at `https://edit.thomaswhite.me` | Static page: `index.html`, `editor.css`, `frame.css`, ES modules in `src/`, the vendored parser and Anthropic SDK in `vendor/`. No framework, no build step, no runtime CDN. |
 | Sign-in Worker | `worker/index.mjs`, deployed as `site-editor-auth` to `https://site-editor-auth.thomaswhite.workers.dev` | Holds the GitHub App's client secret and does the OAuth handshake; holds the Claude key (`CLAUDE_HOMEPAGE_API_KEY`), answers the AI suggestions (`/describe`) and passes Ask Claude's requests on to Anthropic (`/claude/v1/…`). Stores nothing. |
 | GitHub App | "Homepage Site Editor" (App ID 5079588, client ID `Iv23lixP9BDtnDivY3vr`), owned by ThomasWCode | Installed on the target repository only. Its user tokens can do what Tom can do, and only in installed repositories. |
-| Target repository | `src/config.js`, `active` | `ThomasWCode/ThomasWCode.github.io-revised` (published at `new.thomaswhite.me`) until the content-strategy merge, then `ThomasWCode/ThomasWCode.github.io` (see "Switching targets"). |
+| Target repository | `src/config.js`, `active` | `ThomasWCode/ThomasWCode.github.io` (published at `thomaswhite.me`) since the content-strategy merge of 5 December 2026; `ThomasWCode/ThomasWCode.github.io-revised` (published at `new.thomaswhite.me`) until then (see "Switching targets"). |
 
 Browser modules (`src/*.js`) load in the page; files ending in `.mjs` (scripts, Worker, tests) run in Node. The pure modules run in both, which is how the unit tests cover them.
 
@@ -341,7 +341,7 @@ Found and fixed while checking: WebKit ignores script-made data on a constructed
 Before the content-strategy merge into `ThomasWCode/ThomasWCode.github.io` (the site repository's `docs/implementation-notes.md` §6, step 2), publish or discard everything pending in the editor: anything left on the preview repository's `edits` would miss the merge. After the merge:
 
 1. First check that the App still holds the Workflows permission, granted on 27 September (`setup.md` lists the App's permissions): without it, the test edit in step 4 may fail to save. Then, on GitHub: Settings → Applications → Installed GitHub Apps → Homepage Site Editor → Configure → add `ThomasWCode.github.io` (keep or remove the preview repository). The installation's permissions then cover it. Its Settings → Pages → Source must already be **GitHub Actions** (set just before the merge, the site's §6 step 4), or thomaswhite.me would show drafts; the site's production test fails if it does.
-2. In `src/config.js`, change `active` from `"preview"` to `"main"`. The CSP already allows both site origins; nothing else names a repository.
+2. In `src/config.js`, change `active` from `"preview"` to `"main"`. The CSP already allows both site origins; nothing else names a repository. The browser tests follow `active` too: `tests/e2e/support.mjs` gives the fake GitHub and the tests the active target's repository and site address (until the switch of 5 December 2026 they named the preview, and 75 of them failed once `active` changed). The unit tests name `targets.preview` themselves and don't depend on it.
 3. Refresh the fixtures from the main repository if its markup has moved on (see `tests/fixtures/site/SOURCE.md`), run `npm test`, and publish through the usual pull request.
 4. Publish a one-word test edit through the editor and check thomaswhite.me.
 

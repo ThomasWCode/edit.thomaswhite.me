@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 import { createFakeAnthropic } from "../../dev/fake-anthropic.js";
 import { activeTarget } from "../../src/config.js";
 import { gitBlobSha } from "../../src/github-client.js";
-import { createFake, frame, frameReady, openEditor, readFixture, typeAtEnd } from "./support.mjs";
+import { TARGET, createFake, frame, frameReady, openEditor, readFixture, typeAtEnd } from "./support.mjs";
 
 const WORKER = "https://site-editor-auth.thomaswhite.workers.dev";
 const LINE = "<p>Pick whatever sounds a bit interesting.</p>";
@@ -276,7 +276,7 @@ test("the preview shows a stylesheet Claude changed from its working copy: over 
     await expect(stylesheet).toHaveAttribute("href", /^blob:/);
     await expect.poll(outline).toBe("rgb(1, 2, 3)");
     // A blob: URL has no folder: the address is made absolute on the site.
-    expect(await main.evaluate((element) => element.ownerDocument.defaultView.getComputedStyle(element).backgroundImage)).toBe('url("https://new.thomaswhite.me/Images/apple-day.png")');
+    expect(await main.evaluate((element) => element.ownerDocument.defaultView.getComputedStyle(element).backgroundImage)).toBe(`url("${TARGET.assets}/Images/apple-day.png")`);
   };
 
   // Changed while Home is open: Home is drawn again with it.
