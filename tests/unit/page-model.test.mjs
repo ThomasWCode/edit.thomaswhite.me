@@ -260,6 +260,7 @@ test("the render copy makes the site's own addresses absolute, as Firefox's prel
     '<link rel="canonical" href="https://thomaswhite.me/"></head><body><main>',
     '<img src="Images/a.jpg" srcset="/Images/a-480.webp 480w,\n  /Images/a-960.webp 960w" alt="a">',
     '<img src="data:image/png;base64,AAAA" srcset="data:image/png;base64,AAAA 1x, /Images/b.png 2x" alt="b">',
+    '<img srcset="/Images/g,h.webp 1x,/Images/i.webp 2x,, /Images/j.webp, /Images/k.webp" alt="g">',
     '<img src="//cdn.example.com/c.png" alt="c"><img src="#d" alt="d"><img src="" alt="e">',
     '<video poster="/Images/f.jpg"><source src="/Images/f.mp4" type="video/mp4"></video>',
     '<a href="/programming/">links are left alone</a>',
@@ -282,8 +283,13 @@ test("the render copy makes the site's own addresses absolute, as Firefox's prel
     ["link", { href: "https://new.thomaswhite.me/CSS/general.css" }],
     ["link", { href: "https://new.thomaswhite.me/favicon.png" }],
     ["link", { href: "https://thomaswhite.me/" }],
-    ["img", { src: "https://new.thomaswhite.me/Images/a.jpg", srcset: "https://new.thomaswhite.me/Images/a-480.webp 480w, https://new.thomaswhite.me/Images/a-960.webp 960w" }],
-    ["img", { src: "data:image/png;base64,AAAA", srcset: "data:image/png;base64,AAAA 1x, /Images/b.png 2x" }],
+    ["img", { src: "https://new.thomaswhite.me/Images/a.jpg", srcset: "https://new.thomaswhite.me/Images/a-480.webp 480w,\n  https://new.thomaswhite.me/Images/a-960.webp 960w" }],
+    // A srcset is split as the standard splits it: an address may hold a comma.
+    ["img", { src: "data:image/png;base64,AAAA", srcset: "data:image/png;base64,AAAA 1x, https://new.thomaswhite.me/Images/b.png 2x" }],
+    [
+      "img",
+      { srcset: "https://new.thomaswhite.me/Images/g,h.webp 1x,https://new.thomaswhite.me/Images/i.webp 2x,, https://new.thomaswhite.me/Images/j.webp, https://new.thomaswhite.me/Images/k.webp" },
+    ],
     ["img", { src: "//cdn.example.com/c.png" }],
     ["img", { src: "#d" }],
     ["img", { src: "" }],
@@ -291,6 +297,13 @@ test("the render copy makes the site's own addresses absolute, as Firefox's prel
     ["source", { src: "https://new.thomaswhite.me/Images/f.mp4" }],
     ["a", { href: "/programming/" }],
   ]);
+});
+
+test("the render copy keys an element whose unquoted value ends in /, which is the value's, not a self-closing slash", () => {
+  const source = '---\npermalink: /\n---\n<!doctype html><html><head><title>T</title></head><body><main id="main-content"><img src=/Images/a.jpg/><img alt="b" src="/Images/b.jpg"/></main></body></html>';
+  const copy = renderCopy(buildPageModel(source, { path: "index.html" }), ORIGINS);
+  assert.ok(copy.includes('<img src="https://new.thomaswhite.me/Images/a.jpg/" data-edit-key="0"'), copy);
+  assert.ok(copy.includes('<img alt="b" src="https://new.thomaswhite.me/Images/b.jpg" data-edit-key="1"'), copy);
 });
 
 test("front matter is blanked in place, so offsets are file offsets", () => {

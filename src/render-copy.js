@@ -63,21 +63,42 @@ function onSite(address, assetsOrigin) {
 
 // An attribute's value with each address of a local file swapped for its
 // blob: URL and each other address on the site made absolute, or null when
-// nothing changes. A srcset holding a data: URL (which has commas of its
-// own) is left as it is.
+// nothing changes.
 function frameValue(name, value, localFiles, assetsOrigin) {
   const swap = (address) => localFiles.get(sitePath(address, assetsOrigin)) ?? onSite(address, assetsOrigin);
   if (name !== "srcset") return swap(value);
-  if (/data:/i.test(value)) return null;
+  // A srcset split as the HTML standard splits it, so an address may hold a
+  // comma (a data: URL's, or a file's name): an address runs to whitespace,
+  // less any commas it ends with, and its descriptors run to the next comma.
+  // Everything but the swapped addresses is kept as written.
+  const leading = /[\s,]*/y;
+  const word = /\S+/y;
+  const descriptors = /[^,]*/y;
+  let result = "";
+  let index = 0;
   let changed = false;
-  const candidates = value.split(",").map((candidate) => {
-    const [address, ...descriptor] = candidate.trim().split(/\s+/);
+  while (index < value.length) {
+    leading.lastIndex = index;
+    const gap = leading.exec(value)[0];
+    result += gap;
+    index += gap.length;
+    word.lastIndex = index;
+    const found = word.exec(value);
+    if (!found) break;
+    const commas = /,*$/.exec(found[0])[0];
+    const address = found[0].slice(0, found[0].length - commas.length);
+    index = word.lastIndex;
+    let rest = commas;
+    if (!commas) {
+      descriptors.lastIndex = index;
+      rest = descriptors.exec(value)[0];
+      index = descriptors.lastIndex;
+    }
     const url = address ? swap(address) : null;
-    if (!url) return candidate.trim();
-    changed = true;
-    return [url, ...descriptor].join(" ");
-  });
-  return changed ? candidates.join(", ") : null;
+    if (url) changed = true;
+    result += (url ?? address) + rest;
+  }
+  return changed ? result + value.slice(index) : null;
 }
 
 export function renderCopy(model, { assetsOrigin, editorOrigin, localFiles = new Map() }) {
@@ -138,7 +159,10 @@ export function renderCopy(model, { assetsOrigin, editorOrigin, localFiles = new
     const focusable = roles.includes("block") || roles.includes("image") || roles.includes("gallery");
     if (focusable && !hasAttribute(node, "tabindex")) attributes += ` tabindex="0"`;
     const end = node.sourceCodeLocation.startTag.endOffset;
-    const at = model.html[end - 2] === "/" ? end - 2 : end - 1;
+    // Before a self-closing "/", unless it ends an unquoted value
+    // (<img src=/a.jpg/>), which the tokenizer counts as part of the value.
+    const lastValueEnd = Math.max(0, ...Object.values(node.sourceCodeLocation.attrs || {}).map((location) => location.endOffset));
+    const at = model.html[end - 2] === "/" && lastValueEnd <= end - 2 ? end - 2 : end - 1;
     splices.push({ start: at, end: at, text: attributes });
   }
 
