@@ -161,6 +161,8 @@ async function start() {
   let signingOut = false;
   const signedOut = (message) => {
     if (app) app.stop();
+    // Signed out from another tab, or by GitHub: the notes go as at Sign out.
+    notes.forgetSaved();
     showSignIn(auth, message, "warning");
   };
   const signOut = async (everywhere) => {

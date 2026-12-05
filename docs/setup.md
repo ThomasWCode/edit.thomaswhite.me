@@ -70,7 +70,7 @@ Tom's notes are kept in `notes.md` on a `notes` branch of this repository (`how-
 1. **Tom:** github.com/settings/installations → Homepage Site Editor → Configure → Repository access → add `ThomasWCode/edit.thomaswhite.me` → Save. The installation's permissions (Contents read and write) then cover it. Until then the Notes panel says the App isn't installed and keeps the notes in that browser.
 2. **Live check:** open **Notes**, add a note, and check `notes.md` appears on the `notes` branch with no workflow run; then open the editor on the phone and see the note there. Tick it on the phone, and see it ticked on the computer after a reload.
 
-The branch is never merged into `main` and must not be, and this repository must stay private: the editor refuses to save notes to it while GitHub calls it public, but notes already on the branch would be readable by anyone.
+The branch is never merged into `main` and must not be, and this repository must stay private: the editor refuses to save notes to it while GitHub calls it public, but notes already on the branch would be readable by anyone. Ask Claude's `github` tool doesn't read this repository, so installing the App here doesn't widen what Claude can read beyond issue and pull request search results.
 
 ### Tidy-up: set aside
 

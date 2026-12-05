@@ -127,7 +127,14 @@ export function createNotesPanel({ root, notes, confirm }) {
         return;
       }
       const index = indexOf(row);
+      // The row is renamed for its new text before the list redraws, so it
+      // is kept: added at the end, or at its own place.
+      const before = index === -1 ? notes.items : notes.items.slice(0, index);
+      rows.delete(row.key);
       row.note = value;
+      row.occurrence = before.filter((item) => item.text === value).length;
+      row.key = rowKey(value, row.occurrence);
+      rows.set(row.key, row);
       if (index === -1) notes.add(value);
       else notes.setText(index, value);
     });

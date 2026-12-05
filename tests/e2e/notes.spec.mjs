@@ -163,6 +163,43 @@ test("two tabs' unsaved notes are merged in this browser, not overwritten", asyn
   await expect(notes.nth(1)).toHaveValue("From the second tab");
 });
 
+test("a tab signed out by another tab's Sign out doesn't put the saved notes back in the browser", async ({ page, context }) => {
+  const { fake, notesFake } = await setup();
+  await openEditor(page, fake);
+  const panel = page.locator("#notes-panel");
+  await page.locator("#notes-button").click();
+  await panel.getByLabel("New note").fill("Saved before signing out");
+  await panel.getByLabel("New note").press("Enter");
+  await expect.poll(saved(notesFake)).toBe("# Notes\n\n- [ ] Saved before signing out\n");
+  await expect(panel.locator(".notes-status")).toHaveText("Saved");
+
+  // The other tab's start-up read of the notes waits on GitHub while this one signs out.
+  const other = await context.newPage();
+  let release;
+  const gate = new Promise((resolve) => (release = resolve));
+  const blobs = `https://api.github.com/repos/${notesRepo.owner}/${notesRepo.repo}/git/blobs/**`;
+  await openEditor(other, fake, {
+    beforeLoad: (tab) =>
+      tab.route(blobs, async (route) => {
+        await gate;
+        await route.fallback();
+      }),
+  });
+  const read = other.waitForResponse((response) => response.url().includes(`/repos/${notesRepo.owner}/${notesRepo.repo}/git/blobs/`));
+  await other.locator("#notes-button").click();
+  await expect(other.locator("#notes-panel .notes-status")).toHaveText("Loading…");
+
+  await page.locator("#account-summary").click();
+  await page.locator("#sign-out-button").click();
+  await expect(page.locator("#signin-view")).toBeVisible();
+  await expect(other.locator("#signin-view")).toBeVisible();
+  expect(await page.evaluate(() => localStorage.getItem("siteEditor.notes.v1"))).toBeNull();
+  release();
+  await read;
+  await other.evaluate(() => new Promise((resolve) => setTimeout(resolve, 100)));
+  expect(await page.evaluate(() => localStorage.getItem("siteEditor.notes.v1"))).toBeNull();
+});
+
 test("without the App on the editor's repository, notes wait in this browser and say why", async ({ page }) => {
   const fake = await createFake();
   await openEditor(page, fake);
