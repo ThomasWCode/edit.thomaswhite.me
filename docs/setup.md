@@ -63,6 +63,15 @@ Added with the data-safety fixes (27 September, `docs/audits/2026-09-27-merge-sa
 14. On GitHub, add a line below the list in an open pull request's description, and change its title. Both should survive the next Save, and **Update title and description** with nothing changed in the dialog.
 15. Have a Claude session rename a blog source that has unsaved edits in the editor. After **Reload those files**, the edits should be under **No longer on GitHub**, and no Save should recreate the file.
 
+### Notes (added 5 December 2026)
+
+Tom's notes are kept in `notes.md` on a `notes` branch of this repository (`how-it-works.md`, "Notes"), which the App can reach only once it is installed here.
+
+1. **Tom:** github.com/settings/installations → Homepage Site Editor → Configure → Repository access → add `ThomasWCode/edit.thomaswhite.me` → Save. The installation's permissions (Contents read and write) then cover it. Until then the Notes panel says the App isn't installed and keeps the notes in that browser.
+2. **Live check:** open **Notes**, add a note, and check `notes.md` appears on the `notes` branch with no workflow run; then open the editor on the phone and see the note there. Tick it on the phone, and see it ticked on the computer after a reload.
+
+The branch is never merged into `main` and must not be, and this repository must stay private: the editor refuses to save notes to it while GitHub calls it public, but notes already on the branch would be readable by anyone. Ask Claude's `github` tool doesn't read this repository, so installing the App here doesn't widen what Claude can read beyond issue and pull request search results.
+
 ### Tidy-up: set aside
 
 Tom decided on 27 September to leave both tidy-ups the setup suggested: the App's unused private key (with its copy in `C:\Users\thoma\.secrets`) and the `GITHUB_HOMEPAGE_CLIENT_SECRET` user environment variable stay as they are. Sessions need not raise them again.

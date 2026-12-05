@@ -51,6 +51,18 @@ test("every listed path is accepted, with what it asks for", () => {
   assert.equal(githubRequest({ path: "users/someone/events/public" }).repo, null);
 });
 
+test("github never reads the editor's own repository, which holds Tom's notes", () => {
+  for (const path of [
+    "repos/ThomasWCode/edit.thomaswhite.me",
+    "repos/ThomasWCode/edit.thomaswhite.me/contents/notes.md",
+    "repos/thomaswcode/EDIT.thomaswhite.me/commits/notes",
+    "https://api.github.com/repos/ThomasWCode/edit.thomaswhite.me/pulls",
+  ]) {
+    assert.throws(() => githubRequest({ path, query: { ref: "notes" } }), /editor's own repository/, path);
+  }
+  assert.equal(githubRequest({ path: "repos/ThomasWCode/edit.thomaswhite.me-other/readme" }).kind, "readme");
+});
+
 test("a leading slash or the API's own address is taken off; anything else off the list is refused", () => {
   assert.equal(githubRequest({ path: `/${REPO}/pulls/7/` }).url, `${REPO}/pulls/7`);
   assert.equal(githubRequest({ path: `https://api.github.com/${REPO}/pulls/7` }).url, `${REPO}/pulls/7`);

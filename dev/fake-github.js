@@ -107,6 +107,12 @@ export async function createFakeGitHub({
   ciReads = 2,
   workflowReads = 2,
   elsewhere = ELSEWHERE,
+  // Other repositories the same account can reach (fakes of their own), each
+  // answering under its own /repos/OWNER/REPO path, such as the editor's own
+  // repository for Tom's notes.
+  others = [],
+  // Whether GitHub calls the repository private (GET /repos/OWNER/REPO).
+  isPrivate = true,
 } = {}) {
   const blobs = new Map();
   const trees = new Map();
@@ -143,6 +149,7 @@ export async function createFakeGitHub({
     authorCheck: "success",
     // Whether a token reads `elsewhere` (see ELSEWHERE).
     tokenReachesElsewhere: true,
+    isPrivate,
   };
 
   function listed(run) {
@@ -419,7 +426,7 @@ export async function createFakeGitHub({
   }
 
   const routes = [
-    ["GET", /^$/, () => json(200, { full_name: `${owner}/${repo}`, default_branch: "main", private: true, permissions: { admin: true, push: true, pull: true } })],
+    ["GET", /^$/, () => json(200, { full_name: `${owner}/${repo}`, default_branch: "main", private: settings.isPrivate, permissions: { admin: true, push: true, pull: true } })],
     ["GET", /^\/git\/ref\/heads\/(.+)$/, (match) => {
       const sha = refs.get(decodeURIComponent(match[1]));
       return sha ? json(200, { ref: `refs/heads/${match[1]}`, object: { sha, type: "commit" } }) : error(404, "Not Found");
@@ -701,6 +708,8 @@ export async function createFakeGitHub({
   async function fetch(input, init = {}) {
     const request = input instanceof Request ? input : new Request(input, init);
     const url = new URL(request.url);
+    const other = others.find((fake) => url.pathname === `/repos/${fake.repository}` || url.pathname.startsWith(`/repos/${fake.repository}/`));
+    if (url.origin === API && other) return other.fetch(request);
     const method = request.method.toUpperCase();
     const bodyText = method === "GET" || method === "HEAD" ? "" : await request.text();
     const body = bodyText ? JSON.parse(bodyText) : {};
@@ -736,8 +745,17 @@ export async function createFakeGitHub({
     settings,
     requests,
     user,
-    acceptToken: (token) => validTokens.add(token),
-    revokeToken: (token) => validTokens.delete(token),
+    // OWNER/REPO.
+    repository: `${owner}/${repo}`,
+    // A token is the account's: every repository it reaches takes it, or none does.
+    acceptToken: (token) => {
+      validTokens.add(token);
+      for (const fake of others) fake.acceptToken(token);
+    },
+    revokeToken: (token) => {
+      validTokens.delete(token);
+      for (const fake of others) fake.revokeToken(token);
+    },
     head: (branch) => refs.get(branch) || null,
     branches: () => [...refs.keys()],
     commit: (sha) => commits.get(sha),

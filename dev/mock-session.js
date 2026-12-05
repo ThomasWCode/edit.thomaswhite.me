@@ -5,6 +5,7 @@
 
 import { SignedOutError } from "../src/auth.js";
 import { createClaudeClient } from "../src/claude-client.js";
+import { notes as notesRepo } from "../src/config.js";
 import { button, h } from "../src/dom.js";
 import { createFakeAnthropic } from "./fake-anthropic.js";
 import { createFakeGitHub } from "./fake-github.js";
@@ -88,7 +89,10 @@ export async function createMockSession({ target }) {
       files.set(path, text ?? `(placeholder for ${path})\n`);
     }),
   );
-  const fake = await createFakeGitHub({ owner: target.owner, repo: target.repo, files, ciReads: 3, workflowReads: 3 });
+  // The editor's own repository, for Tom's notes (config.js, `notes`): a
+  // notes branch appears with the first note.
+  const notesFake = await createFakeGitHub({ owner: notesRepo.owner, repo: notesRepo.repo, files: new Map([["README.md", "# edit.thomaswhite.me\n"]]) });
+  const fake = await createFakeGitHub({ owner: target.owner, repo: target.repo, files, ciReads: 3, workflowReads: 3, others: [notesFake] });
 
   let signedIn = true;
   const listeners = new Set();
@@ -154,6 +158,12 @@ export async function createMockSession({ target }) {
       button("Merges conflict", () => {
         fake.settings.conflicts = !fake.settings.conflicts;
         say(fake.settings.conflicts ? "The pull request now conflicts with main." : "Conflicts cleared.");
+      }, { small: true }),
+      button("Another device adds a note", async () => {
+        const text = notesFake.fileAt("notes", notesRepo.path);
+        if (text === null) return say("There are no notes on GitHub yet: add one first.");
+        await notesFake.commitAs("notes", { [notesRepo.path]: `${text}- [ ] Added on another device\n` });
+        say("Another device saved a note: it is merged in with your next change, or at the next load.");
       }, { small: true }),
       button("Expire the token once", () => {
         fake.settings.expireNextRequest = true;

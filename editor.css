@@ -1346,6 +1346,99 @@ textarea.text-input {
   resize: vertical;
 }
 
+/* Notes: Tom's checklist, in the side panel's place while open (notes-panel.js). */
+
+.notes-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.notes-head h2 {
+  margin: 0;
+}
+
+.notes-status {
+  color: var(--muted);
+  font-size: 0.8125rem;
+}
+
+.notes-status[data-state="problem"] {
+  color: var(--terracotta-ink);
+}
+
+.notes-add {
+  display: flex;
+  gap: 0.4rem;
+  margin: 0.5rem 0 0.75rem;
+}
+
+.notes-add .text-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.notes-list {
+  display: grid;
+  gap: 0.15rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.notes-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.4rem;
+}
+
+.notes-done {
+  flex: none;
+  width: 1rem;
+  height: 1rem;
+  margin: 0.45rem 0 0;
+  accent-color: var(--forest);
+}
+
+/* A note reads as text, wrapped to its full height, until it is clicked into
+   to reword it. */
+.notes-text {
+  flex: 1;
+  min-width: 0;
+  min-height: 1.9rem;
+  padding: 0.25rem 0.4rem;
+  border: 1px solid transparent;
+  border-radius: var(--radius-small);
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  line-height: 1.4;
+  resize: none;
+  overflow: hidden;
+  field-sizing: content;
+}
+
+.notes-text:hover {
+  border-color: var(--line);
+}
+
+.notes-text:focus {
+  border-color: var(--line-strong);
+  background: #fff;
+  outline: none;
+  box-shadow: var(--focus);
+}
+
+.notes-item[data-done="true"] .notes-text {
+  color: var(--muted);
+  text-decoration: line-through;
+}
+
+.notes-remove {
+  flex: none;
+}
+
 /* The commit message and pull request fields in the Save and Publish dialogs. */
 .message-fields {
   padding: 0.25rem 0 0.5rem;

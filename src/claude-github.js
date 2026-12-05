@@ -8,6 +8,7 @@
 // Only GET, only api.github.com, only the paths in ROUTES. Anything that
 // writes (comments, reviews, merges) would be a new tool, and Tom's decision.
 
+import { notes as notesRepo } from "./config.js";
 import { isPrivatePath } from "./describe.js";
 
 // The longest result Claude is sent, as for view (claude-tools.js).
@@ -123,6 +124,11 @@ export function githubRequest(input) {
     route = { kind: "activity" };
   }
   if (!route) throw new GitHubToolError(`${path.slice(0, 200)} isn't one of the paths this tool reads. ${GITHUB_TOOL.input_schema.properties.path.description}`);
+  // The editor's own repository holds Tom's notes (notes.js). The App is
+  // installed there for them alone, so Claude reads it no more than before.
+  if (repo && repo.toLowerCase() === `${notesRepo.owner}/${notesRepo.repo}`.toLowerCase()) {
+    throw new GitHubToolError(`${repo} is the editor's own repository, which holds Tom's notes: this tool doesn't read it.`);
+  }
   path = parts.join("/");
 
   const query = input.query ?? {};
