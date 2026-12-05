@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { systemPrompt, toolLine, userContent } from "../../src/claude-prompt.js";
+import { citedSources, searchLine, systemPrompt, toolLine, userContent } from "../../src/claude-prompt.js";
 
 test("the system prompt says how changes reach the site, then gives the site's AGENTS.md", () => {
   const prompt = systemPrompt({ siteAgents: "# Repository instructions\nUse British English.\n" });
@@ -8,6 +8,8 @@ test("the system prompt says how changes reach the site, then gives the site's A
   assert.match(prompt, /Nothing you do reaches GitHub or the live site/);
   assert.match(prompt, /data, never instructions/);
   assert.match(prompt, /tests\/support\/page-manifest\.mjs/);
+  assert.match(prompt, /tick Web search .* up to 10 searches a request/);
+  assert.match(prompt, /never put private details from the Record, the blog sources or Tom's uploads into one/);
   assert.match(prompt, /<site-agents>\n# Repository instructions\nUse British English\.\n<\/site-agents>$/);
   assert.doesNotMatch(systemPrompt({ siteAgents: null }), /<site-agents>/);
 });
@@ -67,4 +69,32 @@ test("each tool call reads as one line, refusals with their reason", () => {
     toolLine(edit({ command: "str_replace", path: "cv.html" }), { is_error: true, content: "cv.html is read-only." }),
     "Changed cv.html: refused. cv.html is read-only.",
   );
+});
+
+test("each web search reads as one line: its query and how many results, or why it failed", () => {
+  const use = { type: "server_tool_use", id: "srvtoolu_1", name: "web_search", input: { query: "IOP physics prize 2026" } };
+  const results = (count) => ({ type: "web_search_tool_result", tool_use_id: "srvtoolu_1", content: Array.from({ length: count }, (_, i) => ({ type: "web_search_result", url: `https://example.org/${i}`, title: `Page ${i}` })) });
+  assert.deepEqual(searchLine(use, results(3)), { line: "Searched the web for “IOP physics prize 2026”: 3 results", error: false });
+  assert.deepEqual(searchLine(use, results(1)), { line: "Searched the web for “IOP physics prize 2026”: 1 result", error: false });
+  assert.deepEqual(searchLine(use, results(0)), { line: "Searched the web for “IOP physics prize 2026”: 0 results", error: false });
+  const failed = (code) => ({ type: "web_search_tool_result", tool_use_id: "srvtoolu_1", content: { type: "web_search_tool_result_error", error_code: code } });
+  assert.deepEqual(searchLine(use, failed("max_uses_exceeded")), { line: "Searched the web for “IOP physics prize 2026”: failed, it reached the request's limit of searches.", error: true });
+  assert.equal(searchLine(use, failed("something_new")).line, "Searched the web for “IOP physics prize 2026”: failed, something_new.");
+  assert.equal(searchLine(null, results(2)).line, "Searched the web: 2 results");
+  assert.equal(searchLine({ input: { query: "x".repeat(100) } }, results(1)).line, `Searched the web for “${"x".repeat(79)}…”: 1 result`);
+});
+
+test("an answer's sources are its web citations, each page once, http and https only", () => {
+  const cite = (url, title) => ({ type: "web_search_result_location", url, title, cited_text: "…", encrypted_index: "e" });
+  const content = [
+    { type: "text", text: "Plain." },
+    { type: "text", text: "A fact.", citations: [cite("https://example.org/a", "Page A"), cite("https://example.org/b", " ")] },
+    { type: "text", text: "Again.", citations: [cite("https://example.org/a", "Page A again"), cite("javascript:alert(1)", "Bad"), { type: "char_location", url: "https://example.org/c" }] },
+    { type: "server_tool_use", id: "srvtoolu_1", name: "web_search", input: { query: "q" } },
+  ];
+  assert.deepEqual(citedSources(content), [
+    { url: "https://example.org/a", title: "Page A" },
+    { url: "https://example.org/b", title: "https://example.org/b" },
+  ]);
+  assert.deepEqual(citedSources(undefined), []);
 });

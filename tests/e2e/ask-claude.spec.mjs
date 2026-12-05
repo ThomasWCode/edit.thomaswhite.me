@@ -1389,3 +1389,52 @@ test("Ask Claude shows its Markdown as elements, its text as text, over a reload
   await expect(page.locator("#claude-panel")).toBeVisible();
   await shown();
 });
+
+test("Web search is off until ticked, remembered, and its searches, sources and price are shown over a reload", async ({ page }) => {
+  const fake = await createFake();
+  const prize = "https://example.org/prize";
+  const anthropic = createFakeAnthropic({
+    turns: [
+      { content: [{ type: "text", text: "Ask me something." }], stop_reason: "end_turn" },
+      {
+        content: [
+          { type: "text", text: "I'll check." },
+          { type: "server_tool_use", id: "srvtoolu_1", name: "web_search", input: { query: "physics prize" } },
+          { type: "web_search_tool_result", tool_use_id: "srvtoolu_1", content: [{ type: "web_search_result", url: prize, title: "Prize page", encrypted_content: "enc", page_age: null }] },
+          { type: "text", text: "It went to a team.", citations: [{ type: "web_search_result_location", url: prize, title: "Prize page", cited_text: "A team won.", encrypted_index: "idx" }] },
+        ],
+        stop_reason: "end_turn",
+        usage: { server_tool_use: { web_search_requests: 1 } },
+      },
+    ],
+  });
+  await openEditor(page, fake, { beforeLoad: (page) => routeClaude(page, anthropic) });
+  await page.locator("#claude-button").click();
+  const box = page.getByRole("checkbox", { name: "Web search" });
+  await expect(box).not.toBeChecked();
+  await send(page, "Hello.");
+  await expect(page.locator(".claude-cost")).toHaveText("Opus 5.5, medium effort: $0.0008");
+  expect(anthropic.requests[0].body.tools.map((tool) => tool.name)).not.toContain("web_search");
+
+  await box.check();
+  await expect(page.locator(".claude-note").last()).toHaveText("Web search is on. The next request reads the whole conversation again, as the tools changed.");
+  await send(page, "Who won the prize?");
+  await expect(page.locator(".claude-cost").last()).toHaveText("Opus 5.5, medium effort: $0.0108, 1 web search included");
+  expect(anthropic.requests[1].body.tools.at(-1)).toEqual({ type: "web_search_20260318", name: "web_search", max_uses: 10, allowed_callers: ["direct"] });
+
+  const shown = async () => {
+    await expect(box).toBeChecked();
+    await expect(page.locator(".claude-tool")).toHaveText(["Searched the web for “physics prize”: 1 result"]);
+    // The search's line sits between the text before it and the text after it.
+    await expect(page.locator(".claude-item--assistant .claude-text").nth(-2)).toHaveText("I'll check.");
+    await expect(page.locator(".claude-item--assistant .claude-text").last()).toHaveText("It went to a team.");
+    await expect(page.locator(".claude-sources a")).toHaveText(["Prize page"]);
+    await expect(page.locator(".claude-sources a")).toHaveAttribute("href", prize);
+    await expect(page.locator(".claude-sources a")).toHaveAttribute("rel", "noopener noreferrer");
+    await expect(page.locator(".claude-total")).toHaveText("This conversation: $0.0116");
+  };
+  await shown();
+  await page.reload();
+  await expect(page.locator("#claude-panel")).toBeVisible();
+  await shown();
+});

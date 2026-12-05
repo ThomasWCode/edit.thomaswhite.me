@@ -11,7 +11,8 @@ import { createFakeGitHub } from "./fake-github.js";
 
 // A stand-in for Claude, so Ask Claude can be tried without a model or cost:
 // it reads the open file, adds "(mock)" to a page's <title>, then says what it
-// did. Tests script their own turns first (siteEditorMock.anthropic.script).
+// did; with Web search ticked, it makes up a search first. Tests script their
+// own turns first (siteEditorMock.anthropic.script).
 function mockClaude(body) {
   const last = body.messages.at(-1);
   const blocks = Array.isArray(last.content) ? last.content : [{ type: "text", text: last.content }];
@@ -21,11 +22,21 @@ function mockClaude(body) {
   if (!result) {
     const text = blocks.filter((block) => block.type === "text").map((block) => block.text).join("\n");
     const open = /\(Tom has (.+?) open in the editor\.\)/.exec(text)?.[1];
+    const id = `srvtoolu_mock${body.messages.length}`;
+    const url = "https://example.org/mock-search";
+    const search = body.tools?.some((tool) => tool.name === "web_search")
+      ? [
+          { type: "server_tool_use", id, name: "web_search", input: { query: "mock search" } },
+          { type: "web_search_tool_result", tool_use_id: id, content: [{ type: "web_search_result", url, title: "A made-up result", encrypted_content: "mock", page_age: null }] },
+          { type: "text", text: "The mock found a page.", citations: [{ type: "web_search_result_location", url, title: "A made-up result", cited_text: "Made up.", encrypted_index: "mock" }] },
+        ]
+      : [];
     return {
-      usage,
+      usage: search.length ? { ...usage, server_tool_use: { web_search_requests: 1 } } : usage,
       stop_reason: "tool_use",
       content: [
         { type: "thinking", thinking: "This is the mock: no model and no cost. It reads the open file, then changes a page's title." },
+        ...search,
         { type: "text", text: open ? `I'll read ${open} first.` : "I'll look at the file list first." },
         toolUse({ command: "view", path: open || "/" }),
       ],
