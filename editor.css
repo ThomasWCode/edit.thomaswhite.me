@@ -710,6 +710,20 @@ h3 {
   font-weight: 600;
 }
 
+.claude-setting--check {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  justify-self: start;
+  cursor: pointer;
+}
+
+.claude-check {
+  margin: 0;
+  accent-color: var(--gold);
+}
+
 .panel .claude-total {
   margin: 0;
   color: var(--muted);
@@ -956,6 +970,23 @@ h3 {
 
 .panel .claude-cost {
   text-align: right;
+}
+
+.panel .claude-sources {
+  margin: 0.2rem 0 0.4rem;
+  font-size: 0.75rem;
+  overflow-wrap: anywhere;
+}
+
+.panel .claude-sources-head {
+  margin: 0;
+  color: var(--muted);
+  font-weight: 600;
+}
+
+.panel .claude-sources ul {
+  margin: 0.1rem 0 0;
+  padding-left: 1.1rem;
 }
 
 .claude-note {

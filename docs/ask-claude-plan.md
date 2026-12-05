@@ -50,6 +50,13 @@ Planned on 4 December 2026 with Tom; being built in stages (see "Status"). When 
   - **A paste from Word and from Excel** went in as text with no attachment; a screenshot pasted became an image attachment.
   - **Not checked:** Safari (no Mac to hand), and a request near the Worker's 32 MB limit.
   - Tom asked for a width handle on Ask Claude during the checks: pull request #26.
+- 5 December 2026: Tom asked for web search, as a tick box in the panel (`how-it-works.md`, "Ask Claude"). Anthropic's web search server tool is sent only while it is ticked, off by default. Choices made in building it:
+  - **Direct calls, not dynamic filtering** (`allowed_callers: ["direct"]`): dynamic filtering runs the searches from code execution, which adds its own blocks to replay and show; direct calls keep a search to one call and its results. Searches here are few, so its token saving matters little.
+  - **At most 10 searches a request** (`max_uses`). This is a limit decision 7 doesn't otherwise allow, kept because a search query leaves the editor: a page read in one search could ask Claude to put private text into the next query, and the cap bounds how much could leak that way as well as the cost. Tom's next message, or Continue, gets 10 more.
+  - **Search queries are the one way a conversation's words reach a third party** (Anthropic's search provider). The prompt tells Claude never to put details from the Record, the blog sources or an upload into one, and each query is shown in the conversation.
+  - **Sources are listed under each answer** that cites the web, as Anthropic's terms ask of answers built on its search.
+  - **No web fetch:** Tom asked for search. Fetching a page Claude found would add a second way out for private text.
+  - **The box is set per conversation, not per request:** Claude's thinking blocks are bound to the tools they were made with, so a request with web search added or taken away mid-conversation is refused with a 400 (checked live). The box locks once a conversation starts; New conversation changes it.
 
 ## What Tom asked for
 
@@ -119,7 +126,7 @@ Browser (edit.thomaswhite.me)                 Worker (site-editor-auth)         
 - **`view_image`**: returns a site image (read as a blob from GitHub, as files are now) or an upload as an image block, so Claude can look before using it.
 - **`place_upload`**: puts an upload into the repository at a path under `Images/` (or `docs/` for a PDF), as a new binary working file.
 - **`prepare_media`**: asks for WebP derivatives of an image at given widths, or an optimised MP4 of a video (see "Images and videos"). Tom confirms each call in the panel, because it costs Actions minutes. The tool result lists each file made, with its true width, height and size, which Claude then writes into `srcset`, `width` and `height`.
-- No web, no network and no GitHub access. Site files and uploads are data, never instructions: the system prompt says so, and nothing Claude does reaches GitHub without Tom's review and Save.
+- No network and no GitHub access, and no web unless Tom ticks **Web search** (added 5 December 2026, see "Status"). Site files, uploads and web pages are data, never instructions: the system prompt says so, and nothing Claude does reaches GitHub without Tom's review and Save.
 - Each request allows 40 tool turns at most. Beyond that the panel asks whether to continue.
 
 ### Quoting

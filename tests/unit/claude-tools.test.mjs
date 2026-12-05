@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createToolRunner, normalisePath, PAGE_MANIFEST, TOOLS } from "../../src/claude-tools.js";
+import { createToolRunner, normalisePath, PAGE_MANIFEST, TOOLS, toolsFor, WEB_SEARCH, WEB_SEARCH_MAX_USES } from "../../src/claude-tools.js";
 import { targets } from "../../src/config.js";
 import { MediaError } from "../../src/media-flow.js";
 import { searchLines, SearchTimeout } from "../../src/search-lines.js";
@@ -416,4 +416,16 @@ test("the custom tools stream their input and say what they do", () => {
     assert.ok(tool.description.length > 20, tool.name);
     assert.equal(tool.input_schema.additionalProperties, false, tool.name);
   }
+});
+
+test("web search is sent only when Tom ticks it: Anthropic's server tool, called directly, a capped number of times", () => {
+  assert.equal(toolsFor(), TOOLS);
+  assert.equal(toolsFor({ webSearch: false }), TOOLS);
+  const tools = toolsFor({ webSearch: true });
+  assert.deepEqual(tools.slice(0, -1), TOOLS);
+  assert.deepEqual(tools.at(-1), { type: "web_search_20260318", name: "web_search", max_uses: WEB_SEARCH_MAX_USES, allowed_callers: ["direct"] });
+  assert.equal(WEB_SEARCH_MAX_USES, 10);
+  // A server tool takes no eager_input_streaming, and TOOLS itself is left as it was.
+  assert.equal("eager_input_streaming" in WEB_SEARCH, false);
+  assert.ok(!TOOLS.includes(WEB_SEARCH));
 });

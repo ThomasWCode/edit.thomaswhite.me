@@ -4,8 +4,10 @@
 // No test spends money.
 //
 // Each turn is a message as the API would finish it: { content: [blocks],
-// stop_reason, usage?, model? }, where a block is { type: "text", text },
-// { type: "thinking", thinking }, { type: "tool_use", id, name, input }, or
+// stop_reason, usage?, model? }, where a block is { type: "text", text,
+// citations? }, { type: "thinking", thinking }, { type: "tool_use", id, name,
+// input }, { type: "server_tool_use", id, name, input },
+// { type: "web_search_tool_result", tool_use_id, content }, or
 // { type: "fallback", from: { model }, to: { model } }.
 // A turn can also be a function of the request body, or an error:
 // { error: { status, type, message, headers? } }.
@@ -41,13 +43,17 @@ export function sseFor(message, { id = "msg_fake", model = "claude-opus-5-5" } =
       for (const piece of [block.text.slice(0, half), block.text.slice(half)]) {
         if (piece) parts.push(event("content_block_delta", { index, delta: { type: "text_delta", text: piece } }));
       }
+      for (const citation of block.citations || []) parts.push(event("content_block_delta", { index, delta: { type: "citations_delta", citation } }));
     } else if (block.type === "thinking") {
       parts.push(event("content_block_start", { index, content_block: { type: "thinking", thinking: "", signature: "" } }));
       parts.push(event("content_block_delta", { index, delta: { type: "thinking_delta", thinking: block.thinking } }));
       parts.push(event("content_block_delta", { index, delta: { type: "signature_delta", signature: "sig_fake" } }));
-    } else if (block.type === "tool_use") {
-      parts.push(event("content_block_start", { index, content_block: { type: "tool_use", id: block.id, name: block.name, input: {} } }));
+    } else if (block.type === "tool_use" || block.type === "server_tool_use") {
+      parts.push(event("content_block_start", { index, content_block: { type: block.type, id: block.id, name: block.name, input: {} } }));
       parts.push(event("content_block_delta", { index, delta: { type: "input_json_delta", partial_json: JSON.stringify(block.input) } }));
+    } else if (block.type === "web_search_tool_result") {
+      // Search results arrive whole, as the block's start.
+      parts.push(event("content_block_start", { index, content_block: { type: block.type, tool_use_id: block.tool_use_id, content: block.content } }));
     } else if (block.type === "fallback") {
       // A fallback block arrives whole, as an ordinary block start.
       parts.push(event("content_block_start", { index, content_block: { type: "fallback", from: block.from, to: block.to } }));
@@ -59,7 +65,11 @@ export function sseFor(message, { id = "msg_fake", model = "claude-opus-5-5" } =
   parts.push(
     event("message_delta", {
       delta: { stop_reason: message.stop_reason || "end_turn", stop_sequence: null, ...(message.delta || {}) },
-      usage: { output_tokens: usage.output_tokens, ...(message.iterations ? { iterations: message.iterations } : {}) },
+      usage: {
+        output_tokens: usage.output_tokens,
+        ...(usage.server_tool_use ? { server_tool_use: usage.server_tool_use } : {}),
+        ...(message.iterations ? { iterations: message.iterations } : {}),
+      },
     }),
   );
   parts.push(event("message_stop", {}));

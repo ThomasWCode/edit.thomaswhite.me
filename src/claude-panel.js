@@ -13,8 +13,8 @@ import { isSignedOut } from "./claude-client.js";
 import { addUserTurn, MAX_TOOL_TURNS, runRequest } from "./claude-loop.js";
 import { parseMarkdown } from "./claude-markdown.js";
 import { DEFAULT_EFFORT, DEFAULT_MODEL, EFFORTS, formatDollars, MODELS, modelInfo } from "./claude-params.js";
-import { systemPrompt, toolLine, userContent } from "./claude-prompt.js";
-import { createToolRunner, TOOLS } from "./claude-tools.js";
+import { citedSources, searchLine, systemPrompt, toolLine, userContent } from "./claude-prompt.js";
+import { createToolRunner, toolsFor, WEB_SEARCH_MAX_USES } from "./claude-tools.js";
 import { imagesIn, MAX_CONVERSATION_IMAGES, MAX_REQUEST_IMAGES } from "./claude-uploads.js";
 import { button, externalLink, h } from "./dom.js";
 import { searchInWorker } from "./search-runner.js";
@@ -22,6 +22,7 @@ import { checkUpload, prepareUpload } from "./upload-media.js";
 
 const MODEL_KEY = "siteEditor.claude.model";
 const EFFORT_KEY = "siteEditor.claude.effort";
+const WEB_SEARCH_KEY = "siteEditor.claude.webSearch";
 const EFFORT_LABELS = { low: "Low", medium: "Medium", high: "High", xhigh: "Extra high", max: "Max" };
 const CARRY_ON = "Carry on from where you stopped.";
 // A quote longer than this is cut, so one stray select-all doesn't fill the context.
@@ -52,8 +53,11 @@ const modelLabel = (id) => modelInfo(id)?.label ?? id;
 // keys has only its id.
 const uploadKey = (upload) => upload.key ?? upload.id;
 
+// webSearch is set with `system` as the conversation starts and kept for it:
+// Claude's thinking blocks are bound to the tools they were made with, so a
+// request with other tools fails (one stored before web search has none).
 function emptyConversation() {
-  return { version: 2, system: null, messages: [], items: [], dollars: 0, unpriced: 0, lastStop: null, uploads: [] };
+  return { version: 2, system: null, webSearch: false, messages: [], items: [], dollars: 0, unpriced: 0, lastStop: null, uploads: [] };
 }
 
 // A stored conversation, a version 1 one (before uploads) brought up to 2.
@@ -244,6 +248,20 @@ export function createClaudePanel({ root, target, workspace, getClient, store, s
     EFFORTS.map((effort) => h("option", { value: effort }, EFFORT_LABELS[effort])),
   );
   effortSelect.value = readSetting(storage, EFFORT_KEY, EFFORTS, DEFAULT_EFFORT);
+  // Off unless Tom ticks it; remembered per device, for each new conversation
+  // (in memory too, should the browser refuse to store it). Once a
+  // conversation has started, the box shows its own setting, locked.
+  let webSearchWanted = readSetting(storage, WEB_SEARCH_KEY, ["on", "off"], "off") === "on";
+  const webSearchBox = h("input", {
+    type: "checkbox",
+    class: "claude-check",
+    onChange: () => {
+      webSearchWanted = webSearchBox.checked;
+      writeSetting(storage, WEB_SEARCH_KEY, webSearchWanted ? "on" : "off");
+    },
+  });
+  webSearchBox.checked = webSearchWanted;
+  const webSearchLabel = h("label", { class: "claude-setting claude-setting--check" }, webSearchBox, "Web search");
 
   const total = h("p", { class: "claude-total", title: "An estimate from Anthropic's prices. The Claude Console has the exact figure." });
   const log = h("div", { class: "claude-log", role: "log", "aria-label": "Conversation with Claude" });
@@ -299,7 +317,13 @@ export function createClaudePanel({ root, target, workspace, getClient, store, s
       h("h2", {}, "Ask Claude"),
       button("Hide", () => setOpen(false), { kind: "quiet", small: true, title: "Hide Ask Claude and show the selection panel" }),
     ),
-    h("div", { class: "claude-settings" }, h("label", { class: "claude-setting" }, "Model ", modelSelect), h("label", { class: "claude-setting" }, "Effort ", effortSelect)),
+    h(
+      "div",
+      { class: "claude-settings" },
+      h("label", { class: "claude-setting" }, "Model ", modelSelect),
+      h("label", { class: "claude-setting" }, "Effort ", effortSelect),
+      webSearchLabel,
+    ),
     total,
     review,
     log,
@@ -362,6 +386,10 @@ export function createClaudePanel({ root, target, workspace, getClient, store, s
     }
     if (item.type === "tool") return { element: h("p", { class: `claude-tool${item.error ? " claude-tool--error" : ""}` }, item.line) };
     if (item.type === "cost") return { element: h("p", { class: "claude-cost" }, item.text) };
+    if (item.type === "sources") {
+      const links = (item.sources || []).filter(({ url }) => /^https?:\/\//i.test(url)).map(({ url, title }) => h("li", {}, externalLink(url, title || url)));
+      return { element: h("div", { class: "claude-sources" }, h("p", { class: "claude-sources-head" }, "Sources"), h("ul", {}, links)) };
+    }
     return { element: h("p", { class: `notice notice--${item.tone || "info"} claude-note`, role: item.tone === "warning" ? "alert" : null }, item.text) };
   }
 
@@ -438,6 +466,12 @@ export function createClaudePanel({ root, target, workspace, getClient, store, s
     newButton.disabled = busy;
     modelSelect.disabled = busy;
     effortSelect.disabled = busy;
+    const started = conversation.system !== null;
+    webSearchBox.checked = started ? conversation.webSearch === true : webSearchWanted;
+    webSearchBox.disabled = busy || started;
+    webSearchLabel.title = started
+      ? `Web search is ${webSearchBox.checked ? "on" : "off"} for this conversation: Claude's earlier thinking is tied to its tools, so New conversation changes it.`
+      : `Let Claude search the web in this conversation: up to ${WEB_SEARCH_MAX_USES} searches a request, at $10 per 1,000 searches, plus the results as input.`;
     root.dataset.running = String(busy);
   }
 
@@ -513,7 +547,10 @@ export function createClaudePanel({ root, target, workspace, getClient, store, s
         return;
       }
     }
-    if (conversation.system === null) conversation.system = systemPrompt({ siteAgents: await readSiteAgents() });
+    if (conversation.system === null) {
+      conversation.system = systemPrompt({ siteAgents: await readSiteAgents() });
+      conversation.webSearch = webSearchWanted;
+    }
     conversation.messages = addUserTurn(conversation.messages, userContent({ text, openPath: currentPath(), quotes, uploads }));
     conversation.uploads.push(...uploads);
     addItem({ type: "user", text, quotes, uploads: uploads.map(({ id, name }) => ({ id, name })) });
@@ -615,8 +652,10 @@ export function createClaudePanel({ root, target, workspace, getClient, store, s
   async function run() {
     const model = modelSelect.value;
     const effort = effortSelect.value;
+    const webSearch = conversation.webSearch === true;
     let dollars = 0;
     let unpriced = 0;
+    let searches = 0;
     roundImages = 0;
     try {
       let client;
@@ -633,7 +672,7 @@ export function createClaudePanel({ root, target, workspace, getClient, store, s
         model,
         effort,
         system: conversation.system,
-        tools: TOOLS,
+        tools: toolsFor({ webSearch }),
         messages: conversation.messages,
         runTool,
         signal: running.signal,
@@ -644,11 +683,20 @@ export function createClaudePanel({ root, target, workspace, getClient, store, s
             live = null;
             dollars += event.dollars;
             unpriced += event.unpriced;
+            searches += event.searches;
             conversation.dollars += event.dollars;
             conversation.unpriced += event.unpriced;
+            // The pages the answer cites, under it.
+            const sources = citedSources(event.message.content);
+            if (sources.length) addItem({ type: "sources", sources });
             renderTotal();
             // So a reload mid-request still shows what has been spent.
             persist();
+          } else if (event.type === "search") {
+            // Text after the search starts a new answer item below its line.
+            drawStreamed();
+            live = null;
+            addItem({ type: "tool", ...searchLine(event.block, event.result) });
           } else if (event.type === "fallback") {
             note(`${modelLabel(event.from)} couldn't answer this, so ${modelLabel(event.to)} took over, at its own price.`, "warning");
           } else if (event.type === "tool") {
@@ -676,7 +724,7 @@ export function createClaudePanel({ root, target, workspace, getClient, store, s
         } else note(`Claude couldn't answer: ${errorText(result.error)}`, "error");
       } else if (STOP_NOTES[result.stopped]) note(STOP_NOTES[result.stopped], result.stopped === "stopped" ? "info" : "warning");
       // Anthropic charges for a stopped answer up to the Stop, but its usage never arrives.
-      const extra = `${unpriced ? `, and ${unpriced} unpriced` : ""}${result.stopped === "stopped" ? " (the stopped answer isn't counted)" : ""}`;
+      const extra = `${searches ? `, ${searches} web search${searches === 1 ? "" : "es"} included` : ""}${unpriced ? `, and ${unpriced} unpriced` : ""}${result.stopped === "stopped" ? " (the stopped answer isn't counted)" : ""}`;
       addItem({ type: "cost", text: `${modelLabel(model)}, ${EFFORT_LABELS[effort].toLowerCase()} effort: ${formatDollars(dollars)}${extra}` });
     } finally {
       release();

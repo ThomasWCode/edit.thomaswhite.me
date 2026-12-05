@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import { test } from "node:test";
 import { systemPrompt } from "../../src/claude-prompt.js";
-import { TOOLS } from "../../src/claude-tools.js";
+import { toolsFor } from "../../src/claude-tools.js";
 
 // Golden copies of what Ask Claude sends: its system prompt and its tools,
 // word for word. A change to either fails here with a line diff, so it is
@@ -72,8 +72,9 @@ test("the system prompt matches its golden copy, word for word", (t) => {
   matchesGolden(t, "claude-system-prompt.txt", `${systemPrompt({ siteAgents: SITE_AGENTS })}\n`);
 });
 
+// Web search's included: it is sent whenever Tom ticks it.
 test("the tool definitions, names, descriptions and input schemas included, match their golden copy", (t) => {
-  matchesGolden(t, "claude-tools.json", `${JSON.stringify(TOOLS, null, 2)}\n`);
+  matchesGolden(t, "claude-tools.json", `${JSON.stringify(toolsFor({ webSearch: true }), null, 2)}\n`);
 });
 
 test("the diff names each changed line, golden then live", () => {
