@@ -298,3 +298,22 @@ test("gitBlobSha matches git hash-object", async () => {
   // The header counts UTF-8 bytes (7 here), not the 5 UTF-16 code units.
   assert.equal(await gitBlobSha("It’s\n"), "063ffd786783d5f67f572b4574cbb6d339c71588");
 });
+
+test("readApi reads any checked path, with the token or, when asked, without it", async () => {
+  const { client, calls, tokenRequests } = setup([
+    json(200, [{ id: 1 }], { Link: '<https://api.github.com/x?page=2>; rel="next", <https://api.github.com/x?page=5>; rel="last"' }),
+    json(200, { number: 7 }),
+    json(401, { message: "Requires authentication" }),
+  ]);
+  assert.deepEqual(await client.readApi("repos/example-org/example-project/issues/7/comments?page=1"), { data: [{ id: 1 }], next: true });
+  assert.equal(calls[0].url, "https://api.github.com/repos/example-org/example-project/issues/7/comments?page=1");
+  assert.equal(calls[0].method, "GET");
+  assert.equal(calls[0].headers.Authorization, "Bearer ghu_one");
+  assert.deepEqual(await client.readApi("repos/example-org/example-project/pulls/7", { anonymous: true }), { data: { number: 7 }, next: false });
+  assert.equal("Authorization" in calls[1].headers, false);
+  assert.equal(calls[1].headers["X-GitHub-Api-Version"], "2022-11-28");
+  // Without a token there is nothing to refresh: a 401 is reported at once.
+  await assert.rejects(client.readApi("search/issues?q=is%3Apr", { anonymous: true }), (error) => error instanceof GitHubError && error.code === "unauthorized");
+  assert.equal(calls.length, 3);
+  assert.equal(tokenRequests.length, 1, "only the first read asked for a token");
+});
