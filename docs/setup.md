@@ -10,7 +10,7 @@ Everything the owner does outside the code, in order, with what has been done. H
 | GitHub App "Homepage Site Editor" | github.com → Settings → Developer settings → GitHub Apps | App ID 5079588, client ID `Iv23lixP9BDtnDivY3vr`. Values below. |
 | DNS | Spaceship | `CNAME edit → thomaswcode.github.io`. |
 | GitHub Pages for this repository | Repository → Settings → Pages | Source `main`, root, legacy build; custom domain `edit.thomaswhite.me`; HTTPS enforced; certificate approved; domain verified (the apex `thomaswhite.me` is verified on the account). |
-| App installation | github.com/settings/installations | On `ThomasWCode/ThomasWCode.github.io-revised` only. |
+| App installation | github.com/settings/installations | On `ThomasWCode/ThomasWCode.github.io-revised` only until 5 December 2026, when Tom added `ThomasWCode/ThomasWCode.github.io` for the switch to the main site (the row "Switch to the main site" below). |
 | `npx wrangler login` | Tom's terminal | Logged in to "Thomasawhite321@gmail.com's Account". |
 | Worker deploy | `npx wrangler deploy` (session) | `https://site-editor-auth.thomaswhite.workers.dev`. |
 | Client secret | `GITHUB_HOMEPAGE_CLIENT_SECRET` user environment variable, piped to `wrangler secret put GITHUB_CLIENT_SECRET` (session) | Health check says "Client secret: set"; a test exchange with a bogus code returns `bad_verification_code`, so GitHub accepts the client ID and secret. |
@@ -20,6 +20,7 @@ Everything the owner does outside the code, in order, with what has been done. H
 | Ask Claude live checks | The editor, in Tom's session (4 December) | An image placed and sent through Prepare media (29 seconds on GitHub; its copies reviewed, then rejected), a phone video's GPS flagged in review and rejected, and a paste from Word and Excel taken as text. Nothing was saved. Results and the fixes they led to: [`ask-claude-plan.md`](ask-claude-plan.md), "Status". |
 | Ask Claude's `github` tool | The editor, in Tom's session (5 December) | "What did I comment on Namesake's pull request #903?" answered from four `github` reads (the pull request, its comments, review comments and reviews), each with Tom's token: none came back marked as read without it, so the App's user token reads a public repository the App isn't installed on. Tom's four comments, checked against GitHub, were all found. |
 | Commit statuses permission | GitHub App settings, then the installation (Tom, 5 December) | Commit statuses read-only granted, so Publish reads the `author-check` status on a private site repository too (`how-it-works.md`, "Save and Publish"). Until a private repository's status is read, nothing in the editor has shown it; if the row ever says "unknown", the grant didn't reach the installation. |
+| Switch to the main site | The editor, with Tom signed in (5 December) | After the content-strategy merge (site #27) and editor #42, Tom added one word to Contact, saved and published. The editor made the main repository's `edits` branch (it had none), opened site #28, waited for its three checks and the author check, merged it with a merge commit and left `edits` level with `main`; "Publish the live site" then deployed, and the word was on thomaswhite.me with no draft on the page. So the installation covers the main repository, with the permissions the Publish path needs. |
 
 ### The GitHub App's settings
 
@@ -98,6 +99,8 @@ GitHub → Settings → Applications → Authorized GitHub Apps → Homepage Sit
 - `npm test` runs lint, the unit tests and the Chromium browser suite. CI runs the same on every pull request (about three Linux minutes).
 
 ### Switching to the main site
+
+**Done on 5 December 2026**; the preview repository is archived since. What was done is in [`how-it-works.md`](how-it-works.md), "Switching targets", and in the row "Switch to the main site" above. The plan, as written before:
 
 Before the content-strategy merge (the site repository's `docs/implementation-notes.md` §6), publish or discard everything pending in the editor, so the preview repository's `edits` holds nothing `main` lacks (the branch itself stays: the editor never deletes it). Then run §6 steps 2 to 7 in one go: in between, changes made in the editor are no longer read, and the Claude session running the merge says so at step 2. Drafts may stay in the pages: they merge like any other markup. Just before merging, set the main repository's Settings → Pages → Source to **GitHub Actions** (§6 step 4). Its "Publish the live site" workflow then builds thomaswhite.me with drafts left out; with the old source, drafts would show there. After the merge: install the App on `ThomasWCode/ThomasWCode.github.io`, set `active` to `"main"` in `src/config.js`, publish that change through a pull request, then make a one-word test edit through the editor. Details in [`how-it-works.md`](how-it-works.md), "Switching targets".
 
