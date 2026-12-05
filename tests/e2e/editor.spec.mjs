@@ -11,10 +11,10 @@ async function openPage(page, label) {
   await frameReady(page);
 }
 
-test("signs in from the Worker's fragment and clears it from the address bar", async ({ page }) => {
+test("signs in from the Worker's fragment and clears it from the address bar", async ({ page, baseURL }) => {
   const fake = await createFake();
   await openEditor(page, fake);
-  await expect(page).toHaveURL("http://127.0.0.1:4174/");
+  await expect(page).toHaveURL(`${baseURL}/`);
   const session = await page.evaluate(() => JSON.parse(localStorage.getItem("siteEditor.session.v1")));
   expect(session).toMatchObject({ login: "ThomasWCode", userId: 172206513, accessToken: "ghu_test", refreshToken: "ghr_test" });
   await expect(page.locator("#account-summary")).toHaveText("ThomasWCode");
