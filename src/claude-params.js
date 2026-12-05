@@ -9,9 +9,12 @@
 // Prices are US dollars per million tokens, from Anthropic's price list on
 // 4 December 2026. Cache writes cost 1.25 times the input price (kept five
 // minutes) or twice it (an hour); cache reads have their own price per model.
-// Haiku costs more once a prompt is over 100,000 tokens.
+// Haiku costs more once a prompt is over 100,000 tokens. A web search costs
+// $10 per 1,000 searches on top (a failed one is free; its results are
+// priced as input tokens like any other).
 
 export const FALLBACK_BETA = "server-side-fallback-2026-07-01";
+export const WEB_SEARCH_DOLLARS = 10 / 1000;
 export const MAX_TOKENS = 64000;
 export const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 const HAIKU_LONG_PROMPT = 100_000;
@@ -83,6 +86,8 @@ function attemptCost(usage, modelId) {
 // top-level usage covers only the attempt that answered, and usage.iterations
 // lists every attempt, so it is summed instead. `unpriced` counts attempts by
 // a model the table doesn't know; their cost is left out of `dollars`.
+// Searches are priced whichever model ran them: from the attempts when they
+// count them, else from the top-level usage.
 export function responseCost(usage, model) {
   const attempts = Array.isArray(usage?.iterations) && usage.iterations.length ? usage.iterations : [usage ?? {}];
   let dollars = 0;
@@ -92,7 +97,14 @@ export function responseCost(usage, model) {
     if (cost === null) unpriced += 1;
     else dollars += cost;
   }
-  return { dollars, unpriced };
+  const counted = attempts.filter((attempt) => attempt.server_tool_use);
+  const searches = (counted.length ? counted : [usage ?? {}]).reduce((sum, attempt) => sum + webSearches(attempt), 0);
+  return { dollars: dollars + searches * WEB_SEARCH_DOLLARS, unpriced, searches };
+}
+
+function webSearches(usage) {
+  const count = usage.server_tool_use?.web_search_requests;
+  return Number.isInteger(count) && count > 0 ? count : 0;
 }
 
 // "$0.0123" below a dollar (four places, so small turns still show), "$1.23" above.

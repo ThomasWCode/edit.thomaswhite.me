@@ -136,6 +136,20 @@ export const TOOLS = [
   },
 ];
 
+// Anthropic's web search, a server tool: the API runs the searches itself, so
+// runTool never sees one. Sent only while Tom has Web search ticked (toolsFor).
+// Direct calls, not dynamic filtering's code execution, so a search is just a
+// server_tool_use block and its web_search_tool_result (claude-loop.js).
+// max_uses holds for one whole request, every round of tools included.
+export const WEB_SEARCH_MAX_USES = 10;
+export const WEB_SEARCH = { type: "web_search_20260318", name: "web_search", max_uses: WEB_SEARCH_MAX_USES, allowed_callers: ["direct"] };
+
+// The tools for one request. The tools come first in the prompt cache, so
+// ticking or unticking Web search reads the whole conversation again.
+export function toolsFor({ webSearch = false } = {}) {
+  return webSearch ? [...TOOLS, WEB_SEARCH] : TOOLS;
+}
+
 // An error Claude caused and can fix; anything else is the editor's failure.
 class ToolError extends Error {}
 

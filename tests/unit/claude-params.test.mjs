@@ -8,6 +8,7 @@ import {
   MAX_TOKENS,
   MODELS,
   responseCost,
+  WEB_SEARCH_DOLLARS,
 } from "../../src/claude-params.js";
 
 const BASE = { system: "Edit the site.", tools: [{ type: "text_editor_20250728", name: "str_replace_based_edit_tool" }], messages: [{ role: "user", content: "Hi" }] };
@@ -82,7 +83,25 @@ test("with a fallback every attempt in usage.iterations is counted, priced by it
 
 test("an attempt by a model the editor doesn't list is counted as unpriced, not guessed", () => {
   const usage = { iterations: [{ type: "fallback_message", model: "claude-opus-5", input_tokens: 10, output_tokens: 10 }] };
-  assert.deepEqual(responseCost(usage, "claude-fable-5-2"), { dollars: 0, unpriced: 1 });
+  assert.deepEqual(responseCost(usage, "claude-fable-5-2"), { dollars: 0, unpriced: 1, searches: 0 });
+});
+
+test("each web search adds $10 per 1,000 on top of the tokens, whichever model ran it", () => {
+  const plain = { input_tokens: 100, output_tokens: 10 };
+  const base = responseCost(plain, "claude-sonnet-5-5").dollars;
+  const searched = responseCost({ ...plain, server_tool_use: { web_search_requests: 3 } }, "claude-sonnet-5-5");
+  assert.equal(searched.searches, 3);
+  assert.ok(Math.abs(searched.dollars - (base + 3 * WEB_SEARCH_DOLLARS)) < 1e-12);
+  assert.equal(WEB_SEARCH_DOLLARS, 0.01);
+  // Counted in the attempts when they carry it, so a fallback's searches are neither lost nor counted twice.
+  const iterations = [
+    { type: "message", model: null, input_tokens: 0, output_tokens: 0, server_tool_use: { web_search_requests: 1 } },
+    { type: "fallback_message", model: "claude-opus-5-5", input_tokens: 0, output_tokens: 0, server_tool_use: { web_search_requests: 2 } },
+  ];
+  assert.equal(responseCost({ server_tool_use: { web_search_requests: 2 }, iterations }, "claude-fable-5-2").searches, 3);
+  // Otherwise from the top level.
+  assert.equal(responseCost({ server_tool_use: { web_search_requests: 2 }, iterations: iterations.map(({ server_tool_use: _left, ...rest }) => rest) }, "claude-fable-5-2").searches, 2);
+  assert.equal(responseCost({ server_tool_use: { web_search_requests: -1 } }, "claude-opus-5-5").searches, 0);
 });
 
 test("dollars show four places below a dollar and two above", () => {
