@@ -43,6 +43,7 @@ import { attribute, blockText, buildPageModel, collapse, EDITOR_DRAFT_KINDS, pag
 import { createPreview } from "./preview.js";
 import { createMediaFlow, MediaError } from "./media-flow.js";
 import { BusyError, createPublishFlow, SaveConflictError } from "./publish-flow.js";
+import { styleForFrame } from "./render-copy.js";
 import { fallbackLabel, fileKind, isPublishedHtml, labelFromTitle, liveUrl, markdownFiles, movesBaselines, readOnlyReason, sortPages } from "./site-files.js";
 import { addAfter, removalInfo, removeBlock } from "./structure.js";
 import { viewableImage } from "./upload-media.js";
@@ -146,8 +147,9 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
     wrap: $("frame-wrap"),
     assetsOrigin: target.assets,
     editorOrigin: location.origin,
-    // Files Claude placed, shown from their bytes until they are published.
-    localFiles: () => binaryUrls,
+    // Files Claude placed, shown from their bytes until they are published,
+    // and the stylesheets the editor holds, shown from its copies.
+    localFiles: () => new Map([...binaryUrls, ...stylesheetUrls()]),
     onCommit: commitBlock,
     onSelect: (next) => {
       selection = next;
@@ -585,6 +587,7 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
     renderTopbar();
     renderClaudeReview();
     if (entry.path === currentPath) await open(firstPagePath());
+    else await restyleShownPage(entry);
   }
 
   async function discardPage() {
@@ -1114,6 +1117,71 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
     return binaryUrls.get(entry.path);
   }
 
+  // ---- Stylesheets in the preview ---------------------------------------------
+  //
+  // The preview loads the site's files as published, but shows a stylesheet
+  // from the editor's copy when it has one: the working copy of one Claude
+  // changed or made (Tom's typing included), or else the text on edits of one
+  // saved but not yet published (a path main and edits differ on). Each is a
+  // blob: URL of the text with its addresses made absolute (styleForFrame()
+  // in render-copy.js), made again when the text changes.
+
+  const isStylesheet = (path) => path.endsWith(".css");
+  // Path → { text, url }.
+  const stylesheets = new Map();
+
+  // The text the preview shows for each stylesheet the editor has a copy of.
+  function heldStylesheets() {
+    const held = new Map();
+    for (const path of flow.state.changedPaths) {
+      const sha = flow.state.files.get(path);
+      if (isStylesheet(path) && sha && blobTexts.has(sha)) held.set(path, blobTexts.get(sha));
+    }
+    for (const entry of entries.values()) {
+      if (isStylesheet(entry.path) && entry.status === "ready") held.set(entry.path, entry.working);
+    }
+    return held;
+  }
+
+  function stylesheetUrls() {
+    const held = heldStylesheets();
+    for (const [path, made] of stylesheets) {
+      if (held.get(path) === made.text) continue;
+      URL.revokeObjectURL(made.url);
+      stylesheets.delete(path);
+    }
+    for (const [path, text] of held) {
+      if (stylesheets.has(path)) continue;
+      const blob = new Blob([styleForFrame(text, path, target.assets)], { type: "text/css" });
+      stylesheets.set(path, { text, url: URL.createObjectURL(blob) });
+    }
+    return new Map([...stylesheets].map(([path, { url }]) => [path, url]));
+  }
+
+  // Reads the stylesheets the editor has a copy of but hasn't read yet (one
+  // kept in sessionStorage over a reload, one saved but not published), before
+  // a page is drawn. One that can't be read is shown as published.
+  async function stylesheetsReady() {
+    // ensureLoaded() keeps a failure on the entry; only a sign-out is thrown.
+    for (const entry of [...entries.values()]) if (isStylesheet(entry.path)) await ensureLoaded(entry);
+    for (const path of flow.state.changedPaths) {
+      const sha = flow.state.files.get(path);
+      if (!isStylesheet(path) || !sha || blobTexts.has(sha) || entries.has(path)) continue;
+      try {
+        blobTexts.set(sha, await client.getBlobText(sha));
+      } catch (error) {
+        if (error instanceof SignedOutError) throw error;
+      }
+    }
+  }
+
+  // After a stylesheet changes, the open page shows it.
+  async function restyleShownPage(entry) {
+    if (!isStylesheet(entry.path)) return;
+    const shown = current();
+    if (shown && shown !== entry && shown.kind === "page" && shown.status === "ready") await preview.render(shown.model);
+  }
+
   const sizeText = (size) => (size >= 1024 * 1024 ? `${(size / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(size / 1024))} KB`);
 
   function binarySummary(entry) {
@@ -1336,6 +1404,7 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
       if (entry.kind === "page") await preview.render(entry.model);
       else showText(entry);
     }
+    await restyleShownPage(entry);
     afterChange(entry);
   }
 
@@ -2078,6 +2147,7 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
       const { files } = await flow.load({ autoUpdate: nothingUnsaved() });
       syncEntries(files);
       renderFileList();
+      await stylesheetsReady();
       await open(currentPath && entries.has(currentPath) ? currentPath : firstPagePath());
       prefetchAll().catch(() => {});
       return true;
@@ -2426,6 +2496,7 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
       if (entry.kind === "page") await preview.render(entry.model);
       else showText(entry);
     }
+    await restyleShownPage(entry);
     afterChange(entry);
   }
 
@@ -3138,6 +3209,7 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
       syncEntries(files);
       sweepBinaries();
       await binaryUrlsReady();
+      await stylesheetsReady();
       renderFileList();
       let remembered = null;
       try {

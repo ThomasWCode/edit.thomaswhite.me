@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 import { createFakeAnthropic } from "../../dev/fake-anthropic.js";
 import { activeTarget } from "../../src/config.js";
 import { gitBlobSha } from "../../src/github-client.js";
-import { createFake, frame, openEditor, readFixture, typeAtEnd } from "./support.mjs";
+import { createFake, frame, frameReady, openEditor, readFixture, typeAtEnd } from "./support.mjs";
 
 const WORKER = "https://site-editor-auth.thomaswhite.workers.dev";
 const LINE = "<p>Pick whatever sounds a bit interesting.</p>";
@@ -249,6 +249,69 @@ test("Claude's changes are reviewed: a page accepted and saved as Tom's edit, a 
   await expect(page.locator(".claude-review")).toBeHidden();
   await expect(page.locator("#save-button")).toHaveText("Save");
   await expect(page.locator("#record-list .file-badge")).toHaveCount(0);
+});
+
+test("the preview shows a stylesheet Claude changed from its working copy: over a reload, until Reject, and once saved until published", async ({ page }) => {
+  const fake = await createFake();
+  const placeholder = "(placeholder for CSS/general.css)";
+  const rule = 'main { outline: 7px solid rgb(1, 2, 3); background-image: url("/Images/apple-day.png"); }';
+  const restyle = (id) => ({
+    content: [{ type: "tool_use", id, name: "str_replace_based_edit_tool", input: { command: "str_replace", path: "CSS/general.css", old_str: placeholder, new_str: rule } }],
+    stop_reason: "tool_use",
+  });
+  const anthropic = createFakeAnthropic({
+    turns: [
+      restyle("toolu_1"),
+      { content: [{ type: "text", text: "Outlined." }], stop_reason: "end_turn" },
+      restyle("toolu_2"),
+      { content: [{ type: "text", text: "Outlined again." }], stop_reason: "end_turn" },
+    ],
+  });
+  await openEditor(page, fake, { beforeLoad: (page) => routeClaude(page, anthropic) });
+  const stylesheet = frame(page).locator('link[rel="stylesheet"][href*="general.css"], link[rel="stylesheet"][href^="blob:"]').first();
+  const main = frame(page).locator("main");
+  const outline = () => main.evaluate((element) => element.ownerDocument.defaultView.getComputedStyle(element).outlineColor);
+  const styled = async () => {
+    await frameReady(page);
+    await expect(stylesheet).toHaveAttribute("href", /^blob:/);
+    await expect.poll(outline).toBe("rgb(1, 2, 3)");
+    // A blob: URL has no folder: the address is made absolute on the site.
+    expect(await main.evaluate((element) => element.ownerDocument.defaultView.getComputedStyle(element).backgroundImage)).toBe('url("https://new.thomaswhite.me/Images/apple-day.png")');
+  };
+
+  // Changed while Home is open: Home is drawn again with it.
+  await page.locator("#claude-button").click();
+  await send(page, "Outline the page.");
+  await expect(page.locator(".claude-review h3")).toHaveText("Claude's changes (1 file)");
+  await styled();
+
+  // Still waiting for review after a reload.
+  await page.reload();
+  await styled();
+
+  // Rejected: the stylesheet as edits has it again (still the editor's copy, as the file is open in it).
+  const row = page.locator(".claude-review-file").filter({ has: page.locator('.claude-review-name[title="CSS/general.css"]') });
+  await row.locator("button", { hasText: "Reject" }).click();
+  await expect(page.locator(".claude-review")).toBeHidden();
+  await frameReady(page);
+  await expect.poll(outline).not.toBe("rgb(1, 2, 3)");
+
+  // Accepted and saved: shown from edits, as the site has it only once published, over a reload too.
+  await send(page, "Outline it after all.");
+  await expect(page.locator(".claude-review h3")).toHaveText("Claude's changes (1 file)");
+  await row.locator("button", { hasText: "Accept" }).click();
+  await page.locator("#save-button").click();
+  await page.locator("#save-dialog .dialog-actions .button--primary").click();
+  await expect(page.locator("#save-dialog")).toBeHidden();
+  await styled();
+  // Saved, it is no longer a working copy: after a reload it is read from edits, as main and edits differ on it.
+  const saved = await gitBlobSha(`${rule}\n`);
+  const read = () => fake.requests.filter((request) => request.method === "GET" && request.path === `/git/blobs/${saved}`).length;
+  const before = read();
+  await page.reload();
+  await styled();
+  expect(read()).toBeGreaterThan(before);
+  await expect(page.locator(".claude-review")).toBeHidden();
 });
 
 test("Save's checks judge the site as the commit leaves it: a link to a page still waiting for review is missing", async ({ page }) => {
