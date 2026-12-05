@@ -155,11 +155,12 @@ export const NOTES_STATES = {
 export function createNotes({ client, storage, branch, path, delayMs = 1000, setTimer = setTimeout, clearTimer = clearTimeout, watchStorage = null }) {
   const listeners = new Set();
   // `base`: the list and branch head last read from or saved to GitHub
-  // (head null: no branch yet); `items`: this device's list.
+  // (head null: no branch yet), and `at`, when; `items`: this device's list.
   let state = parseStored(readStorage()) || { items: [], base: null };
-  // The list as last read from storage: what this tab and the others last
-  // agreed on, so another tab's write is merged against it (not against this
-  // tab's own writes, which the other tab may not have seen).
+  // The list storage last held that this tab's list includes: what this tab
+  // and the others last agreed on, so another tab's write is merged against it.
+  // Storage is read before each write (store()), so no tab writes over a list
+  // it hasn't merged in.
   let shared = state.items;
   let written = readStorage();
   let status = "loading";
@@ -192,28 +193,47 @@ export function createNotes({ client, storage, branch, path, delayMs = 1000, set
 
   function store() {
     if (stopped) return;
+    catchUp();
     const text = JSON.stringify(state);
-    if (text === written) return;
-    try {
-      storage.setItem(STORAGE_KEY, text);
-      written = text;
-    } catch {
-      // The list still lives in memory, and saves to GitHub.
+    if (text !== written) {
+      try {
+        storage.setItem(STORAGE_KEY, text);
+        written = text;
+      } catch {
+        // The list still lives in memory, and saves to GitHub.
+        return;
+      }
     }
+    shared = state.items;
   }
 
-  // Another tab wrote its list: its changes since the list both last agreed
-  // on join this tab's, and its GitHub base is the newer one (it wrote last).
-  // What storage holds now is read, not the event's value: events can come
-  // after storage has moved on, and merging a stale one would undo a change.
-  function adopt() {
+  // The later of two GitHub bases, by when each was read or saved (the tabs
+  // share a clock); the head breaks a tie, so two tabs always pick the same one.
+  function newerBase(mine, theirs) {
+    if (!mine || !theirs) return mine || theirs;
+    const [a, b] = [mine.at || 0, theirs.at || 0];
+    return b > a || (b === a && String(theirs.head) > String(mine.head)) ? theirs : mine;
+  }
+
+  // Merges in what storage holds if another tab wrote it since this tab last
+  // read or wrote: its changes since the list both last agreed on join this
+  // tab's. Returns whether it did.
+  function catchUp() {
     const text = readStorage();
-    if (stopped || text === written) return;
+    if (text === written) return false;
     const theirs = parseStored(text);
-    if (!theirs) return;
+    if (!theirs) return false;
     written = text;
-    state = { items: mergeNotes(shared, state.items, theirs.items), base: theirs.base || state.base };
+    state = { items: mergeNotes(shared, state.items, theirs.items), base: newerBase(state.base, theirs.base) };
     shared = theirs.items;
+    return true;
+  }
+
+  // Another tab wrote its list. What storage holds now is read, not the
+  // event's value: events can come after storage has moved on, and merging a
+  // stale one would undo a change.
+  function adopt() {
+    if (stopped || !catchUp()) return;
     store();
     // Saved here too if GitHub lacks it, in case the other tab closes first;
     // if both save, the second finds GitHub has it already.
@@ -258,7 +278,7 @@ export function createNotes({ client, storage, branch, path, delayMs = 1000, set
   function takeRemote(remote) {
     const mine = state.items;
     const base = state.base ? state.base.items : [];
-    state = { items: state.base || mine.length ? mergeNotes(base, mine, remote.items) : remote.items, base: remote };
+    state = { items: state.base || mine.length ? mergeNotes(base, mine, remote.items) : remote.items, base: { ...remote, at: Date.now() } };
     store();
   }
 
@@ -330,7 +350,7 @@ export function createNotes({ client, storage, branch, path, delayMs = 1000, set
         try {
           await checkPrivate();
           const head = await commit(state.base.head, serialiseNotes(items));
-          state = { items: state.items, base: { head, items } };
+          state = { items: state.items, base: { head, items, at: Date.now() } };
           store();
           break;
         } catch (error) {

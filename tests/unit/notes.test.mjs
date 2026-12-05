@@ -173,17 +173,22 @@ test("without the App on the editor's repository, notes wait in the browser", as
 
 // Tabs sharing one localStorage: a write by one reaches the others as the
 // browser's `storage` event does, after the write and not in the writing tab.
+// `writes` counts them; past 50, writes reach no other tab, so tabs that would
+// write back and forth forever stop, and the test fails rather than hangs.
 function sharedStorage() {
   const data = new Map();
   const watchers = new Set();
-  return {
+  const shared = {
     data,
+    writes: 0,
     forTab() {
       let own = null;
       return {
         getItem: (key) => (data.has(key) ? data.get(key) : null),
         setItem: (key, value) => {
           data.set(key, String(value));
+          shared.writes += 1;
+          if (shared.writes > 50) return;
           for (const watcher of watchers) if (watcher !== own) Promise.resolve().then(() => watcher());
         },
         removeItem: (key) => data.delete(key),
@@ -195,30 +200,59 @@ function sharedStorage() {
       };
     },
   };
+  return shared;
 }
 
-test("two tabs' unsaved notes are merged, not overwritten, and a reload has both", async () => {
-  const fake = await createFakeGitHub({ files: new Map([["index.html", "x\n"]]) }); // no notes repository: nothing saves
-  const shared = sharedStorage();
-  const tab = () => {
+// Tabs over one sharedStorage(), with no notes repository: nothing saves.
+async function tabsOn(shared) {
+  const fake = await createFakeGitHub({ files: new Map([["index.html", "x\n"]]) });
+  return () => {
     const storage = shared.forTab();
     const client = createGitHubClient({ target: notesRepo, fetch: fake.fetch, getAccessToken: async () => "mock-token" });
     return createNotes({ client, storage, branch, path, setTimer: () => 0, clearTimer: () => {}, watchStorage: storage.watch });
   };
+}
+
+test("two tabs' unsaved notes are merged, not overwritten, and a reload has both", async () => {
+  const tab = await tabsOn(sharedStorage());
   const a = tab();
   const b = tab();
   a.add("from tab A");
   b.add("from tab B");
   await new Promise((resolve) => setTimeout(resolve, 0));
-  assert.deepEqual(a.items, items("from tab A", "from tab B"));
-  assert.deepEqual(b.items, items("from tab A", "from tab B"));
+  // B wrote last, merging A's list in first: its own note comes first.
+  assert.deepEqual(a.items, items("from tab B", "from tab A"));
+  assert.deepEqual(b.items, items("from tab B", "from tab A"));
   // A deletion in one tab reaches the other too, and isn't undone by its next write.
-  a.remove(0);
+  a.remove(1);
   await new Promise((resolve) => setTimeout(resolve, 0));
   b.add("later in B");
   await new Promise((resolve) => setTimeout(resolve, 0));
   assert.deepEqual(a.items, items("from tab B", "later in B"));
   assert.deepEqual(tab().items, items("from tab B", "later in B"));
+});
+
+test("a note one tab added and another deleted stays deleted in both, and the tabs fall quiet", async () => {
+  const shared = sharedStorage();
+  const tab = await tabsOn(shared);
+  const a = tab();
+  const b = tab();
+  a.add("added in A");
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual(b.items, items("added in A"));
+  b.remove(0);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual(a.items, []);
+  assert.deepEqual(b.items, []);
+  assert.ok(shared.writes <= 4, `${shared.writes} writes`);
+  // And one ticked in one tab while the other adds stays ticked.
+  a.add("first");
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  a.setDone(0, true);
+  b.add("second");
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.deepEqual(a.items, items("x first", "second"));
+  assert.deepEqual(b.items, items("x first", "second"));
 });
 
 test("a response arriving after sign out doesn't put the notes back in the browser", async () => {
