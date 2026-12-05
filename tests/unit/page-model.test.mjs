@@ -176,7 +176,7 @@ test("the render copy strips scripts, adds the frame CSP, base and stylesheet, a
     const csp = copy.indexOf("Content-Security-Policy");
     const base = copy.indexOf('<base href="https://new.thomaswhite.me/">');
     const frameCss = copy.indexOf('href="http://127.0.0.1:4174/frame.css"');
-    const siteCss = copy.indexOf('href="/CSS/general.css"');
+    const siteCss = copy.indexOf('href="https://new.thomaswhite.me/CSS/general.css"');
     assert.ok(csp > 0 && csp < base && base < siteCss && siteCss < frameCss, `${path}: CSP, base, site CSS, frame CSS in order`);
 
     const reparsed = buildPageModel(copy, { path });
@@ -216,7 +216,7 @@ test("nothing outside main is keyed, and only editable blocks and images get tab
   assert.doesNotMatch(readOnly, /data-edit-role|tabindex="0"/, "a read-only page gets keys but no roles");
 });
 
-test("the render copy points each address of a file not yet on the site at its blob: URL, and leaves the rest", () => {
+test("the render copy points each address of a file not yet on the site at its blob: URL, and the rest on the site at the site", () => {
   const source = [
     "<!doctype html><html><head><title>T</title><script src=\"/Images/new.jpg\"></script></head><body><main>",
     '<img src="/Images/new.jpg" alt="a">',
@@ -245,13 +245,65 @@ test("the render copy points each address of a file not yet on the site at its b
   walk(copy);
   assert.deepEqual(attributes, [
     { src: "blob:http://127.0.0.1:4174/1" },
-    { src: "blob:http://127.0.0.1:4174/1", srcset: "blob:http://127.0.0.1:4174/1 2x, /Images/old.jpg 3x" },
+    { src: "blob:http://127.0.0.1:4174/1", srcset: "blob:http://127.0.0.1:4174/1 2x, https://new.thomaswhite.me/Images/old.jpg 3x" },
     { src: "blob:http://127.0.0.1:4174/2" },
     { poster: "blob:http://127.0.0.1:4174/1", src: "https://example.com/Images/new.jpg" },
-    { src: "/Images/old.jpg" },
+    { src: "https://new.thomaswhite.me/Images/old.jpg" },
   ]);
   // Without local files, nothing changes.
   assert.equal(renderCopy(model, ORIGINS), renderCopy(model, { ...ORIGINS, localFiles: new Map() }));
+});
+
+test("the render copy makes the site's own addresses absolute, as Firefox's preloader ignores the frame's <base>, and leaves every other", () => {
+  const source = [
+    '<!doctype html><html><head><title>T</title><link rel="stylesheet" href="/CSS/general.css"><link rel="icon" href="favicon.png">',
+    '<link rel="canonical" href="https://thomaswhite.me/"></head><body><main>',
+    '<img src="Images/a.jpg" srcset="/Images/a-480.webp 480w,\n  /Images/a-960.webp 960w" alt="a">',
+    '<img src="data:image/png;base64,AAAA" srcset="data:image/png;base64,AAAA 1x, /Images/b.png 2x" alt="b">',
+    '<img srcset="/Images/g,h.webp 1x,/Images/i.webp 2x,, /Images/j.webp, /Images/k.webp" alt="g">',
+    '<img src="//cdn.example.com/c.png" alt="c"><img src="#d" alt="d"><img src="" alt="e">',
+    '<video poster="/Images/f.jpg"><source src="/Images/f.mp4" type="video/mp4"></video>',
+    '<a href="/programming/">links are left alone</a>',
+    "</main></body></html>",
+  ].join("");
+  const model = buildPageModel(source, { path: "index.html" });
+  const copy = parse(renderCopy(model, ORIGINS));
+  const attributes = [];
+  const walk = (node) => {
+    for (const child of node.childNodes || []) {
+      if (typeof child.tagName !== "string") continue;
+      const named = child.attrs.filter((item) => ["src", "srcset", "poster", "href"].includes(item.name) && !(item.name === "href" && item.value.endsWith("/frame.css")));
+      if (named.length) attributes.push([child.tagName, Object.fromEntries(named.map((item) => [item.name, item.value]))]);
+      walk(child);
+    }
+  };
+  walk(copy);
+  assert.deepEqual(attributes, [
+    ["base", { href: "https://new.thomaswhite.me/" }],
+    ["link", { href: "https://new.thomaswhite.me/CSS/general.css" }],
+    ["link", { href: "https://new.thomaswhite.me/favicon.png" }],
+    ["link", { href: "https://thomaswhite.me/" }],
+    ["img", { src: "https://new.thomaswhite.me/Images/a.jpg", srcset: "https://new.thomaswhite.me/Images/a-480.webp 480w,\n  https://new.thomaswhite.me/Images/a-960.webp 960w" }],
+    // A srcset is split as the standard splits it: an address may hold a comma.
+    ["img", { src: "data:image/png;base64,AAAA", srcset: "data:image/png;base64,AAAA 1x, https://new.thomaswhite.me/Images/b.png 2x" }],
+    [
+      "img",
+      { srcset: "https://new.thomaswhite.me/Images/g,h.webp 1x,https://new.thomaswhite.me/Images/i.webp 2x,, https://new.thomaswhite.me/Images/j.webp, https://new.thomaswhite.me/Images/k.webp" },
+    ],
+    ["img", { src: "//cdn.example.com/c.png" }],
+    ["img", { src: "#d" }],
+    ["img", { src: "" }],
+    ["video", { poster: "https://new.thomaswhite.me/Images/f.jpg" }],
+    ["source", { src: "https://new.thomaswhite.me/Images/f.mp4" }],
+    ["a", { href: "/programming/" }],
+  ]);
+});
+
+test("the render copy keys an element whose unquoted value ends in /, which is the value's, not a self-closing slash", () => {
+  const source = '---\npermalink: /\n---\n<!doctype html><html><head><title>T</title></head><body><main id="main-content"><img src=/Images/a.jpg/><img alt="b" src="/Images/b.jpg"/></main></body></html>';
+  const copy = renderCopy(buildPageModel(source, { path: "index.html" }), ORIGINS);
+  assert.ok(copy.includes('<img src="https://new.thomaswhite.me/Images/a.jpg/" data-edit-key="0"'), copy);
+  assert.ok(copy.includes('<img alt="b" src="https://new.thomaswhite.me/Images/b.jpg" data-edit-key="1"'), copy);
 });
 
 test("front matter is blanked in place, so offsets are file offsets", () => {

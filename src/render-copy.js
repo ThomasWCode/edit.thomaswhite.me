@@ -12,7 +12,10 @@
 //   images and locked parts get data-edit-role; editable blocks and images get
 //   tabindex="0" so they can be reached from the keyboard;
 // - a src, poster or srcset naming a file not yet on the site (one Claude
-//   placed, waiting to be saved) points at its blob: URL in `localFiles`.
+//   placed, waiting to be saved) points at its blob: URL in `localFiles`;
+// - every other src, poster, srcset and <link> href on the site (relative, or
+//   from its root) is made absolute: Firefox's preloader ignores a srcdoc
+//   document's <base>, and would first ask the editor's own origin for each.
 
 import { hasAttribute, isElement } from "./page-model.js";
 import { applySplices, escapeAttribute } from "./splice.js";
@@ -46,37 +49,74 @@ function sitePath(value, assetsOrigin) {
   }
 }
 
+// An address the frame resolves against its <base>, as an absolute one on
+// the site; null for one with a scheme, protocol-relative or a fragment.
+function onSite(address, assetsOrigin) {
+  const trimmed = address.trim();
+  if (!trimmed || /^([a-z][a-z0-9+.-]*:|\/\/|#)/i.test(trimmed)) return null;
+  try {
+    return new URL(trimmed, `${assetsOrigin}/`).href;
+  } catch {
+    return null;
+  }
+}
+
 // An attribute's value with each address of a local file swapped for its
-// blob: URL, or null when it names none.
-function localValue(name, value, localFiles, assetsOrigin) {
-  const swap = (address) => localFiles.get(sitePath(address, assetsOrigin)) ?? null;
+// blob: URL and each other address on the site made absolute, or null when
+// nothing changes.
+function frameValue(name, value, localFiles, assetsOrigin) {
+  const swap = (address) => localFiles.get(sitePath(address, assetsOrigin)) ?? onSite(address, assetsOrigin);
   if (name !== "srcset") return swap(value);
+  // A srcset split as the HTML standard splits it, so an address may hold a
+  // comma (a data: URL's, or a file's name): an address runs to whitespace,
+  // less any commas it ends with, and its descriptors run to the next comma.
+  // Everything but the swapped addresses is kept as written.
+  const leading = /[\s,]*/y;
+  const word = /\S+/y;
+  const descriptors = /[^,]*/y;
+  let result = "";
+  let index = 0;
   let changed = false;
-  const candidates = value.split(",").map((candidate) => {
-    const [address, ...descriptor] = candidate.trim().split(/\s+/);
+  while (index < value.length) {
+    leading.lastIndex = index;
+    const gap = leading.exec(value)[0];
+    result += gap;
+    index += gap.length;
+    word.lastIndex = index;
+    const found = word.exec(value);
+    if (!found) break;
+    const commas = /,*$/.exec(found[0])[0];
+    const address = found[0].slice(0, found[0].length - commas.length);
+    index = word.lastIndex;
+    let rest = commas;
+    if (!commas) {
+      descriptors.lastIndex = index;
+      rest = descriptors.exec(value)[0];
+      index = descriptors.lastIndex;
+    }
     const url = address ? swap(address) : null;
-    if (!url) return candidate.trim();
-    changed = true;
-    return [url, ...descriptor].join(" ");
-  });
-  return changed ? candidates.join(", ") : null;
+    if (url) changed = true;
+    result += (url ?? address) + rest;
+  }
+  return changed ? result + value.slice(index) : null;
 }
 
 export function renderCopy(model, { assetsOrigin, editorOrigin, localFiles = new Map() }) {
   const splices = [];
-  const pointLocal = (node) => {
+  const pointAddresses = (node) => {
     for (const child of node.childNodes || []) {
       if (!isElement(child) || REMOVED(child)) continue;
       const locations = child.sourceCodeLocation?.attrs;
+      const names = child.tagName === "link" ? [...MEDIA_ATTRIBUTES, "href"] : MEDIA_ATTRIBUTES;
       for (const { name, value } of child.attrs || []) {
-        if (!MEDIA_ATTRIBUTES.includes(name) || !locations?.[name]) continue;
-        const local = localValue(name, value, localFiles, assetsOrigin);
-        if (local) splices.push({ start: locations[name].startOffset, end: locations[name].endOffset, text: `${name}="${escapeAttribute(local)}"` });
+        if (!names.includes(name) || !locations?.[name]) continue;
+        const changed = frameValue(name, value, localFiles, assetsOrigin);
+        if (changed) splices.push({ start: locations[name].startOffset, end: locations[name].endOffset, text: `${name}="${escapeAttribute(changed)}"` });
       }
-      pointLocal(child);
+      pointAddresses(child);
     }
   };
-  if (localFiles.size) pointLocal(model.document);
+  pointAddresses(model.document);
   const removeAll = (node) => {
     for (const child of node.childNodes || []) {
       if (!isElement(child)) continue;
@@ -119,7 +159,10 @@ export function renderCopy(model, { assetsOrigin, editorOrigin, localFiles = new
     const focusable = roles.includes("block") || roles.includes("image") || roles.includes("gallery");
     if (focusable && !hasAttribute(node, "tabindex")) attributes += ` tabindex="0"`;
     const end = node.sourceCodeLocation.startTag.endOffset;
-    const at = model.html[end - 2] === "/" ? end - 2 : end - 1;
+    // Before a self-closing "/", unless it ends an unquoted value
+    // (<img src=/a.jpg/>), which the tokenizer counts as part of the value.
+    const lastValueEnd = Math.max(0, ...Object.values(node.sourceCodeLocation.attrs || {}).map((location) => location.endOffset));
+    const at = model.html[end - 2] === "/" && lastValueEnd <= end - 2 ? end - 2 : end - 1;
     splices.push({ start: at, end: at, text: attributes });
   }
 
