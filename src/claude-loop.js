@@ -14,7 +14,11 @@ export const MAX_TOOL_TURNS = 40;
 const STOPPED_RESULT = "Tom stopped the request before this ran.";
 // Blocks the API may not accept back from before a fallback (see replayContent).
 const PRE_FALLBACK_DROPPED = new Set(["thinking", "redacted_thinking", "tool_use"]);
-const KNOWN_BLOCKS = new Set(["text", "thinking", "redacted_thinking", "tool_use", "fallback", "server_tool_use"]);
+const KNOWN_BLOCKS = new Set(["text", "thinking", "redacted_thinking", "tool_use", "fallback", "server_tool_use", "web_search_tool_result"]);
+// The results of server tools (claude-tools.js's WEB_SEARCH), each naming its
+// server_tool_use block by tool_use_id.
+const SERVER_RESULTS = new Set(["web_search_tool_result"]);
+const isServerResult = (block) => SERVER_RESULTS.has(block.type);
 
 // Adds Tom's next message. After a refusal or an error the conversation
 // already ends with his last one, so the new one joins it.
@@ -29,16 +33,28 @@ export function addUserTurn(messages, content) {
 }
 
 // The assistant content to send back. After a fallback mid-answer, the API
-// takes back only text from before the last fallback block: thinking and tool
-// calls made before it (and any block type this editor doesn't know) are left
-// out, and the fallback block stays where it was.
+// takes back only text and server tools' calls with their results from before
+// the last fallback block: thinking, tool calls and a server tool's call
+// without its result made before it (and any block type this editor doesn't
+// know) are left out, and the fallback block stays where it was.
 export function replayContent(content) {
   const boundary = content.findLastIndex((block) => block.type === "fallback");
+  const before = content.slice(0, Math.max(boundary, 0));
+  const answered = new Set(before.filter(isServerResult).map((block) => block.tool_use_id));
+  const paired = new Set(before.filter((block) => block.type === "server_tool_use" && answered.has(block.id)).map((block) => block.id));
   return content.filter((block, index) => {
     if (index >= boundary) return true;
     if (PRE_FALLBACK_DROPPED.has(block.type)) return false;
+    if (block.type === "server_tool_use") return paired.has(block.id);
+    if (isServerResult(block)) return paired.has(block.tool_use_id);
     return KNOWN_BLOCKS.has(block.type);
   });
+}
+
+// A server tool's call cut off before its result came can't be sent back.
+function withoutUnanswered(content) {
+  const answered = new Set(content.filter(isServerResult).map((block) => block.tool_use_id));
+  return content.filter((block) => block.type !== "server_tool_use" || answered.has(block.id));
 }
 
 function isAbort(error, signal) {
@@ -53,6 +69,9 @@ function isAbort(error, signal) {
 //   { type: "message", message, dollars, unpriced }   each complete response
 //   { type: "fallback", from, to }        another model took over
 //   { type: "tool", block, result, effects }   each tool call and its result
+//   { type: "search", block, result }     each web search (its server_tool_use
+//                                         block, or null) and its results, as
+//                                         they arrive
 //   { type: "history", messages }         the history after each round of tools,
 //                                         which have already changed the files
 export async function runRequest({
@@ -72,6 +91,9 @@ export async function runRequest({
   let unpriced = 0;
   let toolTurns = 0;
   const done = (stopped, extra = {}) => ({ messages, stopped, dollars, unpriced, toolTurns, ...extra });
+  // Web searches asked for, by id: a search asked beside a tool call runs, and
+  // answers, in the next response.
+  const searches = new Map();
 
   for (;;) {
     let message;
@@ -81,6 +103,10 @@ export async function runRequest({
         if (event.type !== "content_block_delta") return;
         if (event.delta.type === "text_delta") onEvent({ type: "text", text: event.delta.text });
         else if (event.delta.type === "thinking_delta") onEvent({ type: "thinking", text: event.delta.thinking });
+      });
+      stream.on("contentBlock", (block) => {
+        if (block.type === "server_tool_use") searches.set(block.id, block);
+        else if (block.type === "web_search_tool_result") onEvent({ type: "search", block: searches.get(block.tool_use_id) ?? null, result: block });
       });
       message = await stream.finalMessage();
     } catch (error) {
@@ -126,9 +152,10 @@ export async function runRequest({
         messages.push({ role: "assistant", content: replayContent(message.content) });
         break;
       case "max_tokens": {
-        // A tool call cut short can't be answered, so it is left out; with no
-        // text left, nothing of the turn is kept, and Continue asks again.
-        const kept = replayContent(message.content).filter((block) => block.type !== "tool_use");
+        // A tool call cut short can't be answered, so it is left out, as is a
+        // search cut off before its results; with no text left, nothing of
+        // the turn is kept, and Continue asks again.
+        const kept = withoutUnanswered(replayContent(message.content)).filter((block) => block.type !== "tool_use");
         if (kept.some((block) => block.type === "text")) messages.push({ role: "assistant", content: kept });
         return done("max_tokens");
       }

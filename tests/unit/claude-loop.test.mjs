@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { createFakeAnthropic } from "../../dev/fake-anthropic.js";
 import { createClaudeClient } from "../../src/claude-client.js";
 import { addUserTurn, replayContent, runRequest } from "../../src/claude-loop.js";
-import { createToolRunner, PAGE_MANIFEST, TOOLS } from "../../src/claude-tools.js";
+import { createToolRunner, PAGE_MANIFEST, TOOLS, toolsFor } from "../../src/claude-tools.js";
 import { targets } from "../../src/config.js";
 import { searchLines } from "../../src/search-lines.js";
 
@@ -209,4 +209,113 @@ test("a tool call from before a fallback is neither run nor answered: only the o
   const [, assistant, results] = outcome.messages;
   assert.deepEqual(assistant.content.filter((block) => block.type === "tool_use").map((block) => block.id), ["toolu_new"]);
   assert.deepEqual(results.content.map((block) => block.tool_use_id), ["toolu_new"], "no orphaned result");
+});
+
+// Web search (claude-tools.js's WEB_SEARCH): the API runs it, so it arrives as
+// a server_tool_use block and its web_search_tool_result in the same response.
+const asked = (id, query) => ({ type: "server_tool_use", id, name: "web_search", input: { query } });
+const found = (id, ...urls) => ({
+  type: "web_search_tool_result",
+  tool_use_id: id,
+  content: urls.map((url) => ({ type: "web_search_result", url, title: `Title of ${url}`, encrypted_content: `enc:${url}`, page_age: null })),
+});
+const cite = (url) => ({ type: "web_search_result_location", url, title: `Title of ${url}`, cited_text: "A fact.", encrypted_index: `idx:${url}` });
+
+test("a web search is reported as it arrives, sent back exactly as it came, and priced", async () => {
+  const { anthropic, client } = await setup([
+    {
+      content: [
+        { type: "text", text: "I'll check." },
+        asked("srvtoolu_1", "physics prize 2026"),
+        found("srvtoolu_1", "https://example.org/prize"),
+        { type: "text", text: "It went to a team.", citations: [cite("https://example.org/prize")] },
+        tool("toolu_1", { command: "view", path: "physics.html" }),
+      ],
+      stop_reason: "tool_use",
+      usage: { server_tool_use: { web_search_requests: 1 } },
+    },
+    { content: [{ type: "text", text: "Done." }], stop_reason: "end_turn" },
+  ]);
+  const events = [];
+  const outcome = await runRequest({
+    ...BASE,
+    tools: toolsFor({ webSearch: true }),
+    client,
+    messages: prompt("Check the prize."),
+    runTool: createToolRunner({ workspace: workspace(SITE), target: targets.preview, search }),
+    onEvent: (event) => events.push(event),
+  });
+  assert.equal(outcome.stopped, "end_turn");
+  // In order: the text before it, then the search, then the text after it.
+  const kinds = events.filter((event) => ["text", "search", "message"].includes(event.type)).map((event) => event.type);
+  assert.deepEqual(kinds.slice(0, kinds.indexOf("search") + 1).filter((kind) => kind !== "text"), ["search"]);
+  assert.ok(kinds.indexOf("text") < kinds.indexOf("search") && kinds.lastIndexOf("text") > kinds.indexOf("search"));
+  const searched = events.find((event) => event.type === "search");
+  assert.deepEqual(searched.block, asked("srvtoolu_1", "physics prize 2026"));
+  assert.equal(searched.result.content[0].url, "https://example.org/prize");
+  // The search, its encrypted results and the citation go back unchanged.
+  const replayed = anthropic.requests[1].body.messages[1].content;
+  assert.deepEqual(replayed.map((block) => block.type), ["text", "server_tool_use", "web_search_tool_result", "text", "tool_use"]);
+  assert.equal(replayed[2].content[0].encrypted_content, "enc:https://example.org/prize");
+  assert.equal(replayed[3].citations[0].encrypted_index, "idx:https://example.org/prize");
+  assert.deepEqual(anthropic.requests[0].body.tools.at(-1).name, "web_search");
+  // Opus tokens for both turns, plus one search at $0.01.
+  assert.ok(Math.abs(outcome.dollars - (2 * (100 * 4 + 20 * 20) / 1e6 + 0.01)) < 1e-12);
+  assert.equal(events.find((event) => event.type === "message").searches, 1);
+});
+
+test("a search asked beside a tool call answers in the next response, and is still reported with its query", async () => {
+  const { anthropic, client } = await setup([
+    { content: [asked("srvtoolu_2", "site news"), tool("toolu_2", { command: "view", path: "physics.html" })], stop_reason: "tool_use" },
+    { content: [found("srvtoolu_2", "https://example.org/news"), { type: "text", text: "Found it." }], stop_reason: "end_turn" },
+  ]);
+  const events = [];
+  const outcome = await runRequest({
+    ...BASE,
+    tools: toolsFor({ webSearch: true }),
+    client,
+    messages: prompt("Look."),
+    runTool: createToolRunner({ workspace: workspace(SITE), target: targets.preview, search }),
+    onEvent: (event) => events.push(event),
+  });
+  assert.equal(outcome.stopped, "end_turn");
+  // The unanswered search went back with the tool's result, for the API to run.
+  assert.deepEqual(anthropic.requests[1].body.messages[1].content.map((block) => block.type), ["server_tool_use", "tool_use"]);
+  const searched = events.filter((event) => event.type === "search");
+  assert.equal(searched.length, 1);
+  assert.equal(searched[0].block.input.query, "site news");
+});
+
+test("a long search turn paused by the API is sent back as it is and carries on", async () => {
+  const { anthropic, client } = await setup([
+    { content: [asked("srvtoolu_3", "q"), found("srvtoolu_3", "https://example.org/q")], stop_reason: "pause_turn" },
+    { content: [{ type: "text", text: "Here it is." }], stop_reason: "end_turn" },
+  ]);
+  const outcome = await runRequest({ ...BASE, tools: toolsFor({ webSearch: true }), client, messages: prompt("Find."), runTool: async () => assert.fail("no client tools") });
+  assert.equal(outcome.stopped, "end_turn");
+  assert.deepEqual(anthropic.requests[1].body.messages.at(-1).content.map((block) => block.type), ["server_tool_use", "web_search_tool_result"]);
+});
+
+test("before a fallback a search goes back only with its results, and a search cut off by max_tokens doesn't", async () => {
+  const fallback = { type: "fallback", from: { model: "claude-fable-5-2" }, to: { model: "claude-opus-5-5" } };
+  const content = [
+    asked("srvtoolu_a", "answered"),
+    found("srvtoolu_a", "https://example.org/a"),
+    asked("srvtoolu_b", "never answered"),
+    found("srvtoolu_orphan"),
+    { type: "text", text: "Partial." },
+    fallback,
+    asked("srvtoolu_c", "after"),
+  ];
+  assert.deepEqual(
+    replayContent(content).map((block) => block.id ?? block.tool_use_id ?? block.type),
+    ["srvtoolu_a", "srvtoolu_a", "text", "fallback", "srvtoolu_c"],
+  );
+
+  const { client } = await setup([
+    { content: [asked("srvtoolu_d", "done"), found("srvtoolu_d"), { type: "text", text: "Part of it" }, asked("srvtoolu_e", "cut")], stop_reason: "max_tokens" },
+  ]);
+  const outcome = await runRequest({ ...BASE, client, messages: prompt("Write."), runTool: async () => assert.fail("not run") });
+  assert.equal(outcome.stopped, "max_tokens");
+  assert.deepEqual(outcome.messages.at(-1).content.map((block) => block.id ?? block.tool_use_id ?? block.type), ["srvtoolu_d", "srvtoolu_d", "text"]);
 });
