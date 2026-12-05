@@ -39,6 +39,7 @@ import {
 } from "./edits.js";
 import { bytesToBase64, GitHubError } from "./github-client.js";
 import { newPostSource, normaliseMarkdown, recordSlugs } from "./markdown-files.js";
+import { createNotesPanel } from "./notes-panel.js";
 import { attribute, blockText, buildPageModel, collapse, EDITOR_DRAFT_KINDS, pageTitle, previousElementSibling, textOf } from "./page-model.js";
 import { createPreview } from "./preview.js";
 import { createMediaFlow, MediaError } from "./media-flow.js";
@@ -93,7 +94,7 @@ export function describeError(error, target) {
 // `suggest(kind, changes)` asks for an AI suggestion (src/suggest.js); null
 // hides the "Suggest with AI" buttons.
 // `claude` is { getClient, store, files } for Ask Claude (editor.js), or null without it.
-export function createApp({ target, client, user, onSignedOut, suggest = null, claude = null }) {
+export function createApp({ target, client, user, onSignedOut, suggest = null, claude = null, notes = null }) {
   const store = createWorkingStore({ storage: sessionStorage, target });
   // Uploads, and the bytes of binary working files (file-store.js).
   const files = claude?.files ?? null;
@@ -116,6 +117,8 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
   // editing, Save, Publish and Undo wait until it finishes.
   let claudePanel = null;
   let claudeBusy = false;
+  // The Notes panel (notes-panel.js), made in wireInterface.
+  let notesPanel = null;
 
   const flow = createPublishFlow({
     client,
@@ -2320,7 +2323,8 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
     renderClaudeReview();
     wireClaudeWidth();
     claudePanel.onOpenChange((open) => {
-      $("panel").hidden = open;
+      if (open && notesPanel && notesPanel.isOpen) notesPanel.setOpen(false);
+      showSelectionPanel();
       // Ask Claude's own width applies while it is open (editor.css);
       // data-claude is its request's state.
       $("app").dataset.claudePanel = open ? "open" : "closed";
@@ -2345,6 +2349,49 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
       reopen = false;
     }
     if (reopen) claudePanel.setOpen(true);
+  }
+
+  // ---- Notes -----------------------------------------------------------------------------
+  // Tom's checklist (notes.js) takes the side panel's place while open, as Ask
+  // Claude does; one of the two at a time. Whether it is open is remembered
+  // for this tab only.
+
+  // The selection panel shows when neither Ask Claude nor Notes is open.
+  function showSelectionPanel() {
+    $("panel").hidden = Boolean((claudePanel && claudePanel.isOpen) || (notesPanel && notesPanel.isOpen));
+  }
+
+  function wireNotes() {
+    const toggle = $("notes-button");
+    if (!notes) return;
+    notesPanel = createNotesPanel({
+      root: $("notes-panel"),
+      notes,
+      confirm: (options) => confirmAction($("confirm-dialog"), options),
+    });
+    notesPanel.onOpenChange((open) => {
+      if (open && claudePanel && claudePanel.isOpen) claudePanel.setOpen(false);
+      showSelectionPanel();
+      toggle.setAttribute("aria-pressed", String(open));
+      try {
+        sessionStorage.setItem("siteEditor.notes.open", open ? "yes" : "no");
+      } catch {
+        // A convenience only.
+      }
+    });
+    toggle.hidden = false;
+    // With the side panel folded away, Notes shows it with the notes in it.
+    toggle.onclick = () => {
+      if (!unfoldSide() || !notesPanel.isOpen) notesPanel.toggle();
+    };
+    let reopen = false;
+    try {
+      reopen = sessionStorage.getItem("siteEditor.notes.open") === "yes";
+    } catch {
+      reopen = false;
+    }
+    if (reopen) notesPanel.setOpen(true);
+    notes.load();
   }
 
   // While Claude works, the page, the file being edited and the selection
@@ -3149,6 +3196,7 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
     $("discard-button").onclick = () => discardPage();
     $("new-post-button").onclick = () => newPost();
     wireClaude();
+    wireNotes();
     $("sidebar-toggle").onclick = () => {
       const sidebar = $("sidebar");
       const open = sidebar.dataset.open !== "true";

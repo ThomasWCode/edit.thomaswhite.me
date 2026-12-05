@@ -9,10 +9,11 @@ import { createApp } from "./app.js";
 import { createAuth } from "./auth.js";
 import { createClaudeClient } from "./claude-client.js";
 import { createConversationStore } from "./claude-store.js";
-import { activeTarget, auth as authOrigins } from "./config.js";
+import { activeTarget, auth as authOrigins, notes as notesRepo } from "./config.js";
 import { $ } from "./dom.js";
 import { createFileStore } from "./file-store.js";
 import { createGitHubClient } from "./github-client.js";
+import { createNotes } from "./notes.js";
 import { createSuggester } from "./suggest.js";
 
 const params = new URLSearchParams(location.search);
@@ -140,6 +141,13 @@ async function start() {
     files: createFileStore({ target, tab: claimTab() }),
   };
   const client = createGitHubClient({ target, fetch: fetchImpl, getAccessToken: (options) => auth.getAccessToken(options) });
+  // Tom's notes live in the editor's own repository, whichever site is the target.
+  const notes = createNotes({
+    client: createGitHubClient({ target: notesRepo, fetch: fetchImpl, getAccessToken: (options) => auth.getAccessToken(options) }),
+    storage: localStorage,
+    branch: notesRepo.branch,
+    path: notesRepo.path,
+  });
 
   let app = null;
   let signingOut = false;
@@ -158,6 +166,8 @@ async function start() {
     // its uploads. Files Claude placed stay, as the unsaved edits naming them do.
     await claude.store.clear();
     await claude.files.clearUploads();
+    // Notes GitHub already has leave this browser; unsaved ones stay until saved.
+    notes.forgetSaved();
     if (confirmed) showSignIn(auth, everywhere ? "Signed out on every device." : "Signed out.", "info");
     else showSignIn(auth, "Signed out here, but GitHub could not be told. If this device is lost, revoke the app under Authorized GitHub Apps.", "warning");
   };
@@ -180,7 +190,7 @@ async function start() {
     return;
   }
   showView("editor");
-  app = createApp({ target, client, user, onSignedOut: signedOut, suggest, claude });
+  app = createApp({ target, client, user, onSignedOut: signedOut, suggest, claude, notes });
   if (mock) {
     mock.mountPanel(app);
     // For poking at the fake from the browser console while developing.
