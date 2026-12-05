@@ -367,6 +367,27 @@ test("a stylesheet shown from a blob: URL has its addresses made absolute as the
   );
 });
 
+test("a stylesheet shown from a blob: URL points an address of a file not yet on the site at that file's blob: URL", () => {
+  const localFiles = new Map([
+    ["Images/optimized/hero-960.webp", "blob:https://edit.example/1"],
+    ["Images/new photo.jpg", "blob:https://edit.example/2"],
+  ]);
+  const css = [
+    '.hero { background: url("/Images/optimized/hero-960.webp") center / cover; }',
+    ".hero { background-image: image-set('../Images/optimized/hero-960.webp' 1x, url(../Images/new%20photo.jpg) 2x); }",
+    ".old { background-image: url(../Images/old.jpg); }",
+  ].join("\n");
+  assert.equal(
+    styleForFrame(css, "CSS/index.css", ORIGINS.assetsOrigin, localFiles),
+    [
+      '.hero { background: url("blob:https://edit.example/1") center / cover; }',
+      '.hero { background-image: image-set("blob:https://edit.example/1" 1x, url("blob:https://edit.example/2") 2x); }',
+      // A file the site has is loaded from it.
+      '.old { background-image: url("https://new.thomaswhite.me/Images/old.jpg"); }',
+    ].join("\n"),
+  );
+});
+
 test("a stylesheet shown from a blob: URL keeps every other string, comment and address as written", () => {
   const css = [
     "/* url(comment.png) @import 'commented.css'; */",

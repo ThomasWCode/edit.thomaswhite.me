@@ -335,6 +335,53 @@ test("a stylesheet Claude changed that the open page doesn't link leaves the pag
   await expect(frame(page).locator("body")).toHaveAttribute("data-test-drawn", "once");
 });
 
+test("a stylesheet Claude changed shows an image it placed from the image's bytes, not from the site that hasn't got it yet, over a reload", async ({ page }) => {
+  const fake = await createFake();
+  const anthropic = createFakeAnthropic({
+    turns: [
+      {
+        content: [
+          { type: "tool_use", id: "toolu_1", name: "place_upload", input: { upload: "u1", path: "Images/banner.png" } },
+          {
+            type: "tool_use",
+            id: "toolu_2",
+            name: "str_replace_based_edit_tool",
+            input: { command: "str_replace", path: "CSS/general.css", old_str: "(placeholder for CSS/general.css)", new_str: 'main { background-image: url("../Images/banner.png"); }' },
+          },
+        ],
+        stop_reason: "tool_use",
+      },
+      { content: [{ type: "text", text: "The banner is behind the page." }], stop_reason: "end_turn" },
+    ],
+  });
+  await openEditor(page, fake, { beforeLoad: (page) => routeClaude(page, anthropic) });
+  const png = await squarePng(page, 24);
+  await page.locator("#claude-button").click();
+  await page.locator(".claude-picker").setInputFiles({ name: "banner.png", mimeType: "image/png", buffer: png });
+  await send(page, "Put this behind the page.");
+  await expect(page.locator(".claude-item--assistant .claude-text").last()).toHaveText("The banner is behind the page.");
+
+  const main = frame(page).locator("main");
+  // The image the stylesheet loads: a blob: URL, which loads as the placed
+  // 24-pixel square (the CSP's connect-src leaves blob: out, so it is loaded
+  // as an image, not fetched).
+  const shownWidth = async () => {
+    await frameReady(page);
+    const background = await main.evaluate((element) => element.ownerDocument.defaultView.getComputedStyle(element).backgroundImage);
+    if (!background.startsWith('url("blob:')) return background;
+    return page.evaluate(async (url) => {
+      const image = document.createElement("img");
+      image.src = url;
+      await image.decode();
+      return image.naturalWidth;
+    }, background.slice(5, -2));
+  };
+  await expect.poll(shownWidth).toBe(24);
+  // Its bytes are kept, so a reload shows it the same way.
+  await page.reload();
+  await expect.poll(shownWidth).toBe(24);
+});
+
 test("Save's checks judge the site as the commit leaves it: a link to a page still waiting for review is missing", async ({ page }) => {
   const fake = await createFake();
   const edit = (id, input) => ({ type: "tool_use", id, name: "str_replace_based_edit_tool", input });
@@ -788,9 +835,14 @@ test("a copy Prepare media made still waits for review when its bytes can't be f
   await page.locator("#claude-button").click();
   await page.locator(".claude-picker").setInputFiles({ name: "talk.png", mimeType: "image/png", buffer: await squarePng(page, 40) });
   await send(page, "Put this on the site with its web copies.");
+  // Placed: a mark on the frame's document, which a redraw would replace.
+  await expect(page.locator("#confirm-dialog")).toBeVisible();
+  await frame(page).locator("body").evaluate((body) => body.setAttribute("data-test-drawn", "once"));
   await page.locator("#confirm-dialog .dialog-actions button", { hasText: "Send it" }).click();
   await expect(page.locator(".claude-item--assistant .claude-text").last()).toHaveText("Made the web copies.", { timeout: 20_000 });
   expect(mediaResult(anthropic).content).toContain("Images/optimized/talk-480.webp (image, 480×360, 1 KB): new, waiting for Tom's review.");
+  // Nothing on the open page names a copy, so it is left as drawn.
+  await expect(frame(page).locator("body")).toHaveAttribute("data-test-drawn", "once");
 
   // Recorded as a working file: over a reload it still waits, and can be
   // reviewed without its picture while the bytes still can't be fetched.
@@ -807,6 +859,32 @@ test("a copy Prepare media made still waits for review when its bytes can't be f
   await page.unroute(blocked);
   await page.locator("#other-list .file-link", { hasText: "talk-480.webp" }).click();
   await expect(page.locator("#binary-view .binary-media")).toBeVisible();
+});
+
+test("a stylesheet that names a copy before Prepare media makes it shows the copy once made", async ({ page }) => {
+  const fake = await createFake();
+  const named = {
+    content: [
+      {
+        type: "tool_use",
+        id: "toolu_0",
+        name: "str_replace_based_edit_tool",
+        input: { command: "str_replace", path: "CSS/general.css", old_str: "(placeholder for CSS/general.css)", new_str: 'main { background-image: url("../Images/optimized/talk-960.webp"); }' },
+      },
+    ],
+    stop_reason: "tool_use",
+  };
+  const anthropic = createFakeAnthropic({ turns: [named, ...mediaTurns("Made the web copies.")] });
+  await openEditor(page, fake, { beforeLoad: (page) => routeClaude(page, anthropic) });
+  await page.locator("#claude-button").click();
+  await page.locator(".claude-picker").setInputFiles({ name: "talk.png", mimeType: "image/png", buffer: await squarePng(page, 40) });
+  await send(page, "Put this behind the page with its web copies.");
+  await page.locator("#confirm-dialog .dialog-actions button", { hasText: "Send it" }).click();
+  await expect(page.locator(".claude-item--assistant .claude-text").last()).toHaveText("Made the web copies.", { timeout: 20_000 });
+  // Drawn again once the copy is made: the stylesheet loads it from its bytes, not from the site.
+  await frameReady(page);
+  const main = frame(page).locator("main");
+  await expect.poll(() => main.evaluate((element) => element.ownerDocument.defaultView.getComputedStyle(element).backgroundImage)).toMatch(/^url\("blob:/);
 });
 
 // A placed file's stored record (its working copy in sessionStorage).
