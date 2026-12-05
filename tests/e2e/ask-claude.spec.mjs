@@ -1069,7 +1069,7 @@ test("while Claude works the page scrolls and other files open to read, but noth
   // above scrolled the page, as nothing took it).
   await line.scrollIntoViewIfNeeded();
   await line.evaluate((element) => {
-    const walker = element.ownerDocument.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+    const walker = element.ownerDocument.createTreeWalker(element, element.ownerDocument.defaultView.NodeFilter.SHOW_TEXT);
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
       const at = node.data.indexOf("whatever sounds");
       if (at === -1) continue;
