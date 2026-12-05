@@ -134,6 +134,9 @@ test("GitHub's JSON is trimmed to what Claude needs", () => {
   // A pull request's head and base hold whole repositories: their full names stay.
   const pull = { head: { ref: "feature", sha: "abc", repo: { full_name: "fork-owner/example-project", owner: { login: "fork-owner", id: 2 } } } };
   assert.deepEqual(trimGitHub(pull), { head: { ref: "feature", sha: "abc", repo: "fork-owner/example-project" } });
+  // The repository asked for keeps its fields; one it holds (a fork's parent) is its full name (Codex, PR #38).
+  const repository = { full_name: "example-org/example-project", owner: { login: "example-org", id: 3 }, description: "A project", default_branch: "main", archived: false, parent: { full_name: "upstream/example-project", owner: { login: "upstream", id: 4 } } };
+  assert.deepEqual(trimGitHub(repository), { full_name: "example-org/example-project", owner: "example-org", description: "A project", default_branch: "main", archived: false, parent: "upstream/example-project" });
   // An event's actor is an account too.
   assert.deepEqual(trimGitHub([{ actor: { login: "someone", display_login: "someone" }, type: "IssueCommentEvent" }]), [{ actor: "someone", type: "IssueCommentEvent" }]);
 });
@@ -200,6 +203,10 @@ test("the site's private files shown by GitHub are named, in either site reposit
   assert.deepEqual(privateFilesShown(diff, { files }, SITES), ["docs/record.md"]);
   assert.deepEqual(privateFilesShown(githubRequest({ path: `repos/${SITES[0]}/pulls/3/files` }), files, SITES), ["docs/record.md"]);
   assert.deepEqual(privateFilesShown(githubRequest({ path: `repos/${SITES[0]}/issues/3` }), { body: "docs/record.md" }, SITES), []);
+  // A file renamed out of docs/ shows its old text in the patch (Codex, PR #38).
+  const renamed = [{ filename: "record.md", previous_filename: "docs/record.md", status: "renamed", patch: "@@ -1 +1 @@\n-a\n+b" }];
+  assert.deepEqual(privateFilesShown(githubRequest({ path: `repos/${SITES[0]}/commits/abc` }), { files: renamed }, SITES), ["docs/record.md"]);
+  assert.deepEqual(privateFilesShown(githubRequest({ path: `repos/${SITES[0]}/commits/abc` }), { files: [{ ...renamed[0], patch: undefined }] }, SITES), []);
   // A review comment carries the lines it was made on (Codex, PR #38).
   const comments = [{ path: "docs/blog-sources/a.md", diff_hunk: "@@ -1 +1 @@\n+private line", body: "Typo." }, { path: "index.html", diff_hunk: "@@" }];
   assert.deepEqual(privateFilesShown(githubRequest({ path: `repos/${SITES[0]}/pulls/3/comments` }), comments, SITES), ["docs/blog-sources/a.md"]);

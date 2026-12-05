@@ -161,19 +161,20 @@ const isAccount = (value) => isPlain(value) && typeof value.login === "string" &
 const isRepository = (value) => isPlain(value) && typeof value.full_name === "string" && isPlain(value.owner);
 
 // GitHub's JSON with what Claude doesn't need taken out: accounts become their
-// login, repositories their full name, labels their names, API links go (the
-// html_url stays), nulls and empty lists go, a reaction summary becomes its count.
+// login, repositories held in another object their full name (the one asked
+// for keeps its fields), labels their names, API links go (the html_url stays),
+// nulls and empty lists go, a reaction summary becomes its count.
 export function trimGitHub(value, key = "") {
   if (Array.isArray(value)) {
     if (key === "labels") return value.map((label) => (isPlain(label) && typeof label.name === "string" ? label.name : trimGitHub(label)));
-    return value.map((item) => trimGitHub(item));
+    return value.map((item) => trimGitHub(item, key));
   }
   if (!isPlain(value)) {
     if (key === "diff_hunk" && typeof value === "string" && value.length > MAX_HUNK_CHARS) return `…${value.slice(-MAX_HUNK_CHARS)}`;
     return value;
   }
   if (isAccount(value)) return value.login;
-  if (isRepository(value)) return value.full_name;
+  if (key && isRepository(value)) return value.full_name;
   if (key === "reactions" && typeof value.total_count === "number") return value.total_count || undefined;
   const out = {};
   for (const [name, item] of Object.entries(value)) {
@@ -273,18 +274,24 @@ export function githubResult(request, data, { next = false, anonymous = false } 
 // lines a review comment was made on.
 const FILE_TEXT = ["content", "patch", "diff_hunk"];
 
+// Fields that name a file: a path, a diff's file, and the path a renamed file
+// had before.
+const FILE_NAMES = ["path", "filename", "previous_filename"];
+
 // The site's private files (the Record, the blog sources) a result showed, in
-// either site repository: any object naming one (`path` or `filename`) that
-// carries its text, such as a file's contents, a diff's patch or a review
-// comment's diff_hunk. In Tom's activity, only the events in a site repository.
+// either site repository: any object naming one (`path`, `filename`, or
+// `previous_filename` for a file renamed out of docs/) that carries its text,
+// such as a file's contents, a diff's patch or a review comment's diff_hunk.
+// In Tom's activity, only the events in a site repository.
 export function privateFilesShown(request, data, siteRepos) {
   const isSite = (repo) => typeof repo === "string" && siteRepos.some((site) => site.toLowerCase() === repo.toLowerCase());
   const found = new Set();
   const walk = (value) => {
     if (Array.isArray(value)) return value.forEach(walk);
     if (!isPlain(value)) return;
-    const path = typeof value.path === "string" ? value.path : typeof value.filename === "string" ? value.filename : null;
-    if (path && isPrivatePath(path) && FILE_TEXT.some((key) => typeof value[key] === "string" && value[key])) found.add(path);
+    if (FILE_TEXT.some((key) => typeof value[key] === "string" && value[key])) {
+      for (const key of FILE_NAMES) if (typeof value[key] === "string" && isPrivatePath(value[key])) found.add(value[key]);
+    }
     Object.values(value).forEach(walk);
   };
   if (request.kind === "activity") {
