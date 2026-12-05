@@ -143,15 +143,22 @@ export function createPreview({ iframe, overlay, wrap, assetsOrigin, editorOrigi
     const options = { capture: true };
     // The last words selected in the block being edited, kept for the panel's
     // draft buttons (clicking one moves focus out of the frame but leaves the
-    // frame's selection alone). A caret placed in the block drops them.
+    // frame's selection alone). A caret placed in the block drops them. While
+    // locked no block is being edited: words selected within any one block
+    // count, and a selection outside one drops them.
     doc.addEventListener("selectionchange", () => {
       const selection = doc.getSelection();
-      if (!editing || !selection || !editing.contains(selection.anchorNode) || !editing.contains(selection.focusNode)) return;
+      const anchor = selection && selection.anchorNode;
+      const block = editing || (locked && anchor ? closestWithRole(anchor.nodeType === 1 ? anchor : anchor.parentElement, "block") : null);
+      if (!block || !block.contains(selection.anchorNode) || !block.contains(selection.focusNode)) {
+        if (locked) lastWords = null;
+        return;
+      }
       if (selection.isCollapsed) {
         lastWords = null;
         return;
       }
-      const walker = doc.createTreeWalker(editing, NodeFilter.SHOW_TEXT);
+      const walker = doc.createTreeWalker(block, NodeFilter.SHOW_TEXT);
       const range = selection.getRangeAt(0);
       let offset = 0;
       let start = null;
@@ -162,7 +169,7 @@ export function createPreview({ iframe, overlay, wrap, assetsOrigin, editorOrigi
         offset += node.data.length;
       }
       if (start !== null && end !== null && end > start) {
-        lastWords = { key: editing.getAttribute("data-edit-key"), start, end, text: selection.toString() };
+        lastWords = { key: block.getAttribute("data-edit-key"), start, end, text: selection.toString() };
       }
     });
     doc.addEventListener(

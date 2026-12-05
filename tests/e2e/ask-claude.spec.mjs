@@ -1065,6 +1065,21 @@ test("while Claude works the page scrolls and other files open to read, but noth
   await expect(line).not.toHaveAttribute("contenteditable", "true");
   await expect(line).not.toContainText("Mine.");
   await expect(page.locator(".edit-toolbar-button")).toHaveText(["Quote"]);
+  // Words selected in it are what Quote takes (back in view: the space typed
+  // above scrolled the page, as nothing took it).
+  await line.scrollIntoViewIfNeeded();
+  await line.evaluate((element) => {
+    const walker = element.ownerDocument.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const at = node.data.indexOf("whatever sounds");
+      if (at === -1) continue;
+      element.ownerDocument.getSelection().setBaseAndExtent(node, at, node, at + "whatever sounds".length);
+      return;
+    }
+  });
+  await page.locator(".edit-toolbar-button", { hasText: "Quote" }).click();
+  await expect(page.locator(".claude-quote-chip")).toHaveCount(1);
+  await expect(page.locator(".claude-quote-chip")).toContainText("“whatever sounds”");
   // Another file opens, to read only; nothing new can be made.
   await page.locator("#record-list .file-link").click();
   await expect(page.locator("#markdown-editor")).toBeVisible();
