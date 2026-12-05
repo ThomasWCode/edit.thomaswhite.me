@@ -1,10 +1,11 @@
 // What the editor edits and where sign-in lives. This is the only place the
 // target repository is named.
 //
-// Switching to the main site after the content-strategy merge (see
-// docs/how-it-works.md, "Switching targets"): install the GitHub App
-// "Homepage Site Editor" on ThomasWCode/ThomasWCode.github.io, change `active`
-// to "main", commit. The CSP in index.html already allows both site origins.
+// The editor moved to the main site on 5 December 2026, after the
+// content-strategy merge (see docs/how-it-works.md, "Switching targets"). To
+// switch again: install the GitHub App "Homepage Site Editor" on the other
+// repository, change `active`, commit. The CSP in index.html already allows
+// both site origins.
 
 const shared = {
   owner: "ThomasWCode",
@@ -53,7 +54,7 @@ export const targets = {
   main: { ...shared, repo: "ThomasWCode.github.io", assets: "https://thomaswhite.me" },
 };
 
-export const active = "preview";
+export const active = "main";
 
 export const auth = {
   production: "https://site-editor-auth.thomaswhite.workers.dev",
