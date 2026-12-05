@@ -52,6 +52,30 @@
   opacity: 0.5;
 }
 
+/* What a new version changes compared with the live element before it, word
+   by word (src/draft-changes.js): the words it adds, and in the live element
+   the words it drops, struck through. src/preview.js registers the two
+   highlights over ranges of the frame's text, so nothing is added to the
+   page. The colours are the site's own (its [data-draft="replace"] ins and
+   del), and each sets both of its colours, so it reads on any background. */
+::highlight(draft-added) {
+  background-color: #cdebd3;
+  color: #123524;
+}
+
+::highlight(draft-dropped) {
+  background-color: #f6cdc5;
+  color: #6b1d12;
+  text-decoration: line-through;
+}
+
+/* A highlight is dimmed with its element. Half as strong, the dropped words
+   are too pale to read, so a live element with words marked in it
+   (data-edit-dropped, set by src/preview.js) is dimmed less. */
+:root[data-editor] [data-edit-dropped]:has(+ [data-draft="replace"]) {
+  opacity: 0.8;
+}
+
 [data-edit-role~="locked"]:hover {
   cursor: not-allowed;
 }

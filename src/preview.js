@@ -15,7 +15,14 @@
 //
 // Locked (`setLocked`, while Claude works) the page still scrolls and blocks
 // can still be selected, but none becomes contenteditable.
+//
+// What a new version (data-draft="replace") changes compared with the live
+// element before it is marked word by word (draft-changes.js) with the CSS
+// Custom Highlight API: ranges over the frame's text, styled by frame.css.
+// Nothing is added to the frame's content, which is read back into the page's
+// source.
 
+import { draftChanges } from "./draft-changes.js";
 import { renderCopy } from "./render-copy.js";
 import { snapshotFromDom } from "./dom-snapshot.js";
 import { h } from "./dom.js";
@@ -38,6 +45,13 @@ const ALLOWED_INPUT = new Set([
   "deleteEntireSoftLine",
   "deleteByCut",
 ]);
+
+// The highlights frame.css styles with ::highlight(): the words a new version
+// adds, and the live element's words it drops.
+const ADDED_WORDS = "draft-added";
+const DROPPED_WORDS = "draft-dropped";
+
+const isNewVersion = (element) => Boolean(element) && element.getAttribute("data-draft") === "replace";
 
 const roles = (element) => (element && element.getAttribute ? (element.getAttribute("data-edit-role") || "").split(" ") : []);
 const hasRole = (element, role) => roles(element).includes(role);
@@ -68,6 +82,9 @@ export function createPreview({ iframe, overlay, wrap, assetsOrigin, editorOrigi
   let pendingFocus = null;
   let changedKeys = new Set();
   let locked = false;
+  // The frame document's two highlights and each new version's ranges in
+  // them; null where the browser has no CSS Custom Highlight API.
+  let wordMarks = null;
 
   const frameWindow = () => iframe.contentWindow;
   const elementFor = (key) => (doc && key !== null ? doc.querySelector(`[data-edit-key="${key}"]`) : null);
@@ -137,6 +154,72 @@ export function createPreview({ iframe, overlay, wrap, assetsOrigin, editorOrigi
     element.removeAttribute("contenteditable");
     const key = element.getAttribute("data-edit-key");
     if (element.isConnected) onCommit(key, snapshotFromDom(element));
+  }
+
+  // ---- What each new version changes, word by word ----
+
+  function textNodesOf(element) {
+    const nodes = [];
+    const walker = doc.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) nodes.push(node);
+    return nodes;
+  }
+
+  // Marks one new version against the live element straight before it, in
+  // place of its marks so far. As on the site, an element of another tag
+  // before it is not its live element, and nothing is marked.
+  function markNewVersion(draft) {
+    if (!wordMarks) return;
+    for (const range of wordMarks.ranges.get(draft) || []) {
+      wordMarks.added.delete(range);
+      wordMarks.dropped.delete(range);
+    }
+    wordMarks.ranges.delete(draft);
+    const live = draft.previousElementSibling;
+    if (live) live.removeAttribute("data-edit-dropped");
+    if (!draft.isConnected || !live || live.tagName !== draft.tagName) return;
+    const liveNodes = textNodesOf(live);
+    const draftNodes = textNodesOf(draft);
+    const changes = draftChanges(
+      liveNodes.map((node) => node.data),
+      draftNodes.map((node) => node.data),
+    );
+    const rangeIn = (nodes) => ({ node, start, end }) => {
+      const range = doc.createRange();
+      range.setStart(nodes[node], start);
+      range.setEnd(nodes[node], end);
+      return range;
+    };
+    const dropped = changes.dropped.map(rangeIn(liveNodes));
+    const added = changes.added.map(rangeIn(draftNodes));
+    for (const range of dropped) wordMarks.dropped.add(range);
+    for (const range of added) wordMarks.added.add(range);
+    wordMarks.ranges.set(draft, [...dropped, ...added]);
+    // frame.css dims a live element less when words of it are marked, so they can be read.
+    if (dropped.length) live.setAttribute("data-edit-dropped", "");
+  }
+
+  // Marks every new version of the frame's document, once it is parsed. A
+  // publish, a discard and a new draft all draw the frame again, and so come
+  // through here.
+  function markNewVersions() {
+    const view = frameWindow();
+    wordMarks = null;
+    if (!view || !view.CSS || !view.CSS.highlights || typeof view.Highlight !== "function") return;
+    wordMarks = { added: new view.Highlight(), dropped: new view.Highlight(), ranges: new Map() };
+    view.CSS.highlights.set(ADDED_WORDS, wordMarks.added);
+    view.CSS.highlights.set(DROPPED_WORDS, wordMarks.dropped);
+    for (const draft of doc.querySelectorAll('[data-draft="replace"]')) markNewVersion(draft);
+  }
+
+  // Typing changed `block`: the new version it is in, or is, is marked again
+  // (and one waiting after an element around it, should that ever be typed in).
+  function markAround(block) {
+    if (!wordMarks) return;
+    for (let element = block; element && element.nodeType === 1; element = element.parentElement) {
+      if (isNewVersion(element)) markNewVersion(element);
+      if (isNewVersion(element.nextElementSibling)) markNewVersion(element.nextElementSibling);
+    }
   }
 
   function wire() {
@@ -282,7 +365,10 @@ export function createPreview({ iframe, overlay, wrap, assetsOrigin, editorOrigi
     doc.addEventListener(
       "input",
       () => {
-        if (editing) onInput(editing.getAttribute("data-edit-key"));
+        if (!editing) return;
+        // The typing is kept first: the marks are only an aid.
+        onInput(editing.getAttribute("data-edit-key"));
+        markAround(editing);
       },
       options,
     );
@@ -326,6 +412,7 @@ export function createPreview({ iframe, overlay, wrap, assetsOrigin, editorOrigi
     doc = document;
     wire();
     applyChangedMarks();
+    markNewVersions();
   }
 
   // Renders `next` in the frame. Keeps the scroll position; optionally puts
