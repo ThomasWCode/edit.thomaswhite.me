@@ -30,7 +30,7 @@ This repository is `edit.thomaswhite.me`, a private editor for the `thomaswhite.
 ## Verification
 
 1. `npm ci`, then `npx playwright install chromium` (add `firefox webkit` for all engines).
-2. `npm test`: lint, the unit tests, and the Chromium browser suite against the fake GitHub.
+2. `npm test`: lint, the unit tests, and the Chromium browser suite against the fake GitHub. The browser suite serves the editor on `PORT` (4174 by default) and, outside CI, reuses a server already listening there, whichever checkout it serves. A second checkout or worktree running it at the same time picks its own port (PowerShell: `$env:PORT=4184; npm test; Remove-Item Env:PORT`).
 3. `npm run test:e2e:all` when the preview, editing or paste behaviour changes: Firefox and WebKit behave differently from Chromium in the places that matter.
 4. `npm run dev` and `http://127.0.0.1:4174/?mock=1` to try a change by hand; the mock panel simulates the baseline bot, another device, main moving on, failing checks, conflicts and an expired token.
 5. After a Worker change: `npx wrangler deploy`, then `https://site-editor-auth.thomaswhite.workers.dev/` must say "Client secret: set".
