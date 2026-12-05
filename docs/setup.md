@@ -18,6 +18,7 @@ Everything the owner does outside the code, in order, with what has been done. H
 | Live check 8 | The editor, in Tom's session (26 September) | **Suggest with AI** answered from Groq end to end; the test edit was undone, so nothing was saved or pushed. |
 | Claude key, and Suggest with AI on Claude | `CLAUDE_HOMEPAGE_API_KEY` user environment variable, piped to `wrangler secret put` (session, 4 December) | Health check says "AI suggestions: on (claude-sonnet-5-5)"; one real suggestion through the deployed Worker answered in 2.4 seconds. `GROQ_API_KEY` deleted from the Worker the same day, with Tom's go-ahead. |
 | Ask Claude live checks | The editor, in Tom's session (4 December) | An image placed and sent through Prepare media (29 seconds on GitHub; its copies reviewed, then rejected), a phone video's GPS flagged in review and rejected, and a paste from Word and Excel taken as text. Nothing was saved. Results and the fixes they led to: [`ask-claude-plan.md`](ask-claude-plan.md), "Status". |
+| Commit statuses permission | GitHub App settings, then the installation (Tom, 5 December) | Commit statuses read-only granted, so Publish reads the `author-check` status on a private site repository too (`how-it-works.md`, "Save and Publish"). Until a private repository's status is read, nothing in the editor has shown it; if the row ever says "unknown", the grant didn't reach the installation. |
 
 ### The GitHub App's settings
 
@@ -27,14 +28,10 @@ These are the values from the plan. A private App's settings can't be read throu
 - Homepage URL: `https://edit.thomaswhite.me`.
 - Callback URLs: `https://site-editor-auth.thomaswhite.workers.dev/callback` and `http://127.0.0.1:8787/callback` (for `npm run worker:dev`).
 - Expire user authorization tokens: on. Request user authorization (OAuth) during installation: off. Enable Device Flow: off. Webhook: inactive.
-- Repository permissions: Actions read and write (dispatching the baseline and test workflows), Checks read-only, Commit statuses read-only (the `author-check` status), Contents read and write, Metadata read-only, Pull requests read and write (also the `/author-check fix` comment), Workflows read and write (moving `edits` up to `main` when `main` has changed a workflow file; `how-it-works.md`, "Security review"). Nothing else; not Pages. Workflows was added after the data-safety audit of 27 September, and granted that day. Commit statuses was added on 5 December, when Publish began showing the author check: see "Still to do".
+- Repository permissions: Actions read and write (dispatching the baseline and test workflows), Checks read-only, Commit statuses read-only (the `author-check` status), Contents read and write, Metadata read-only, Pull requests read and write (also the `/author-check fix` comment), Workflows read and write (moving `edits` up to `main` when `main` has changed a workflow file; `how-it-works.md`, "Security review"). Nothing else; not Pages. Workflows was added after the data-safety audit of 27 September, and granted that day. Commit statuses was added on 5 December, when Publish began showing the author check, and granted that day.
 - Where can this GitHub App be installed: only on this account.
 
 ## Still to do
-
-### The Commit statuses permission
-
-Publish reads the `author-check` commit status, which needs Commit statuses (read-only) on the App: GitHub → Settings → Developer settings → GitHub Apps → Homepage Site Editor → Permissions & events → Repository permissions → Commit statuses → Read-only → Save, then accept the new permission at github.com/settings/installations. The preview repository is public, so its statuses can be read without it; the main site's repository is private, so the switch of targets needs it. Until it is granted there, the author check's row says "unknown" and Merge doesn't wait for it (`how-it-works.md`, "Save and Publish").
 
 ### Two settings from the data-safety audit: done
 
