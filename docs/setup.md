@@ -100,6 +100,8 @@ GitHub → Settings → Applications → Authorized GitHub Apps → Homepage Sit
 
 ### Switching to the main site
 
+**Done on 5 December 2026**; the preview repository is archived since. What was done is in [`how-it-works.md`](how-it-works.md), "Switching targets", and in the row "Switch to the main site" above. The plan, as written before:
+
 Before the content-strategy merge (the site repository's `docs/implementation-notes.md` §6), publish or discard everything pending in the editor, so the preview repository's `edits` holds nothing `main` lacks (the branch itself stays: the editor never deletes it). Then run §6 steps 2 to 7 in one go: in between, changes made in the editor are no longer read, and the Claude session running the merge says so at step 2. Drafts may stay in the pages: they merge like any other markup. Just before merging, set the main repository's Settings → Pages → Source to **GitHub Actions** (§6 step 4). Its "Publish the live site" workflow then builds thomaswhite.me with drafts left out; with the old source, drafts would show there. After the merge: install the App on `ThomasWCode/ThomasWCode.github.io`, set `active` to `"main"` in `src/config.js`, publish that change through a pull request, then make a one-word test edit through the editor. Details in [`how-it-works.md`](how-it-works.md), "Switching targets".
 
 At the merge, also add the Claude routine in §6 step 5 (Tom decided on 27 September that it starts then, not before). It is a scheduled Claude agent on the main repository that reads each batch of new commits, the editor's included, and reports:

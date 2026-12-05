@@ -89,7 +89,7 @@ The Worker answers `GET /` with `site-editor-auth is running. Client secret: set
 
 ## Drafts
 
-A draft is saved to the site but left out of thomaswhite.me until it is published. The rule is the site's (its `AGENTS.md`, "Drafts", and `scripts/drafts.mjs`): an element marked `data-draft` is a draft. The workflow that builds thomaswhite.me ("Publish the live site", the site's `.github/workflows/pages.yml`) leaves drafts out, except that a `remove` draft only loses its marker. The preview site, `new.thomaswhite.me`, is GitHub's automatic build and shows drafts as written, styled by the site's stylesheet. `drafting.js` writes three kinds:
+A draft is saved to the site but left out of thomaswhite.me until it is published. The rule is the site's (its `AGENTS.md`, "Drafts", and `scripts/drafts.mjs`): an element marked `data-draft` is a draft. The workflow that builds thomaswhite.me ("Publish the live site", the site's `.github/workflows/pages.yml`) leaves drafts out, except that a `remove` draft only loses its marker. The preview site, `new.thomaswhite.me`, was GitHub's automatic build and showed drafts as written, styled by the site's stylesheet; it is gone since the preview repository was archived on 5 December 2026, so drafts now show only here, in the editor's preview. `drafting.js` writes three kinds:
 
 - `new`: content that isn't live. It was added as a draft, is a phrase kept off the site, or is live content taken off until it is published again.
 - `replace`: a new version of the live element straight before it. The live one stays until the draft is published. The copy records what the live element was, as `data-draft-of`: a short hash of its source (FNV-1a over its UTF-8 bytes, eight hex digits).
@@ -110,7 +110,7 @@ Placeholders (`draft-note`, `draft-inline`) and `data-draft="check"` come from t
 
 **What a new version changes** is marked in the preview word by word, as a diff does (`draft-changes.js`, `markNewVersions()` in `preview.js`): the live element's words the new version drops are red and struck through in the live element, and the words it adds are green in the new version.
 
-- **The comparison is the site's own**, so the editor and `new.thomaswhite.me` mark the same words (`initialiseDraftChanges()` in the site's `JS/script.js`; change both together). A word is a run of non-space characters within one text node, punctuation included. The two elements' words are lined up by their longest common subsequence. Past 4,000,000 pairs of words (the two counts multiplied) nothing is marked. A new version whose element before it has another tag is not marked either.
+- **The comparison is the site's own**, so the editor and any site that shows drafts (new.thomaswhite.me, until it was archived) mark the same words (`initialiseDraftChanges()` in the site's `JS/script.js`; change both together). A word is a run of non-space characters within one text node, punctuation included. The two elements' words are lined up by their longest common subsequence. Past 4,000,000 pairs of words (the two counts multiplied) nothing is marked. A new version whose element before it has another tag is not marked either.
 - **Nothing is added to the frame.** The site wraps the words in `<ins>` and `<del>`, and shows the dropped words inside the new version, since it hides the live element. The editor's frame is read back into the page's source, so it marks ranges of the text with the CSS Custom Highlight API instead: `preview.js` registers two highlights, `draft-added` and `draft-dropped`, in the frame window's `CSS.highlights`, and `frame.css` styles them with `::highlight()` in the site's colours. Words next to each other in one text node are one range, with the spaces between them. A browser without the API shows the preview unmarked.
 - **When they are worked out:** for every new version when the frame's document is parsed, which covers a draft made, published or discarded, an undo and a reload, since each draws the frame again; and for the new version being typed in at every keystroke (`markAround()`, at the frame's `input` event), before the block is finished. The typing is kept first. Each distinct word is compared as a number, not as text, which is what keeps a keystroke's comparison short: about 8 milliseconds for 1,000 words against 1,000 and 25 at the limit, where comparing text took 77 and 675 (measured in Node, 5 December 2026).
 - **A live element with words marked in it is dimmed less** (`data-edit-dropped`, opacity 0.8 in place of 0.5): a highlight is dimmed with its element, and at half strength the dropped words are too pale to read.
@@ -320,7 +320,7 @@ Being built in stages ([`ask-claude-plan.md`](ask-claude-plan.md), "Status"). Th
 The plan's day-1 checks, run as the Playwright suite in Chromium, Firefox and WebKit (`npm run test:e2e:all`; CI runs Chromium):
 
 - listeners attached by the parent fire inside the unsandboxed srcdoc frame, and its CSP meta blocks scripts;
-- the frame loads under `frame-src 'self'`, its `<base>` passes `base-uri`, and the site's CSS, fonts and images load cross-origin (`Access-Control-Allow-Origin: *` on new.thomaswhite.me), never from the editor's own origin;
+- the frame loads under `frame-src 'self'`, its `<base>` passes `base-uri`, and the site's CSS, fonts and images load cross-origin (`Access-Control-Allow-Origin: *` on the site, as GitHub Pages serves it), never from the editor's own origin;
 - a click after `contenteditable` is switched on places the caret; Tab reaches a block and types at its end;
 - Control+B, Shift+Enter and pasted markup never reach the page; non-breaking spaces typed at the end of a line are saved as spaces;
 - a click on a link never navigates; the form cannot submit;
@@ -337,6 +337,8 @@ Found and fixed while checking: WebKit ignores script-made data on a constructed
 - `dev/fake-github.js` is an in-memory GitHub (git objects, fast-forward-only refs, three-dot compare, pull requests, check runs, workflow runs, the baseline bot, the `author-check` status and a stand-in for its fix) used by the unit tests, the Playwright suite and `?mock=1`.
 
 ## Switching targets
+
+**Done on 5 December 2026** (editor #42, after site #27): the editor edits the main repository, and Tom's test edit went live as site #28. The preview repository is archived since and new.thomaswhite.me is gone, so `targets.preview` in `src/config.js` names a repository that can no longer be written to; it stays for the unit tests, which name it. The steps below are kept as the record of the switch, and as the way to point the editor at another repository.
 
 Before the content-strategy merge into `ThomasWCode/ThomasWCode.github.io` (the site repository's `docs/implementation-notes.md` §6, step 2), publish or discard everything pending in the editor: anything left on the preview repository's `edits` would miss the merge. After the merge:
 
