@@ -1316,9 +1316,15 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
         results.push({ ...output, status: "refused", reason: error.message });
       }
     }
-    // The open page, or a stylesheet it links, may already name a copy made.
+    // The open page, or a stylesheet it links, may already name a copy made:
+    // it is drawn again only then, since a redraw waits for its images.
+    const placed = results.filter(({ status }) => status === "placed").map(({ path }) => path);
     const shown = current();
-    if (results.some(({ status }) => status === "placed") && shown && shown.kind === "page" && shown.status === "ready") await preview.render(shown.model);
+    if (placed.length && shown && shown.kind === "page" && shown.status === "ready") {
+      const linked = linkedPaths(shown.model, target.assets);
+      const texts = [shown.working, ...[...heldStylesheets()].filter(([path]) => linked.has(path)).map(([, text]) => text)];
+      if (placed.some((path) => texts.some((text) => text.includes(path)))) await preview.render(shown.model);
+    }
     return { outputs: results, url };
   }
 

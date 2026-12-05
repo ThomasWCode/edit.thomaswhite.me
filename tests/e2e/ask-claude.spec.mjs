@@ -835,9 +835,14 @@ test("a copy Prepare media made still waits for review when its bytes can't be f
   await page.locator("#claude-button").click();
   await page.locator(".claude-picker").setInputFiles({ name: "talk.png", mimeType: "image/png", buffer: await squarePng(page, 40) });
   await send(page, "Put this on the site with its web copies.");
+  // Placed: a mark on the frame's document, which a redraw would replace.
+  await expect(page.locator("#confirm-dialog")).toBeVisible();
+  await frame(page).locator("body").evaluate((body) => body.setAttribute("data-test-drawn", "once"));
   await page.locator("#confirm-dialog .dialog-actions button", { hasText: "Send it" }).click();
   await expect(page.locator(".claude-item--assistant .claude-text").last()).toHaveText("Made the web copies.", { timeout: 20_000 });
   expect(mediaResult(anthropic).content).toContain("Images/optimized/talk-480.webp (image, 480×360, 1 KB): new, waiting for Tom's review.");
+  // Nothing on the open page names a copy, so it is left as drawn.
+  await expect(frame(page).locator("body")).toHaveAttribute("data-test-drawn", "once");
 
   // Recorded as a working file: over a reload it still waits, and can be
   // reviewed without its picture while the bytes still can't be fetched.
@@ -854,6 +859,32 @@ test("a copy Prepare media made still waits for review when its bytes can't be f
   await page.unroute(blocked);
   await page.locator("#other-list .file-link", { hasText: "talk-480.webp" }).click();
   await expect(page.locator("#binary-view .binary-media")).toBeVisible();
+});
+
+test("a stylesheet that names a copy before Prepare media makes it shows the copy once made", async ({ page }) => {
+  const fake = await createFake();
+  const named = {
+    content: [
+      {
+        type: "tool_use",
+        id: "toolu_0",
+        name: "str_replace_based_edit_tool",
+        input: { command: "str_replace", path: "CSS/general.css", old_str: "(placeholder for CSS/general.css)", new_str: 'main { background-image: url("../Images/optimized/talk-960.webp"); }' },
+      },
+    ],
+    stop_reason: "tool_use",
+  };
+  const anthropic = createFakeAnthropic({ turns: [named, ...mediaTurns("Made the web copies.")] });
+  await openEditor(page, fake, { beforeLoad: (page) => routeClaude(page, anthropic) });
+  await page.locator("#claude-button").click();
+  await page.locator(".claude-picker").setInputFiles({ name: "talk.png", mimeType: "image/png", buffer: await squarePng(page, 40) });
+  await send(page, "Put this behind the page with its web copies.");
+  await page.locator("#confirm-dialog .dialog-actions button", { hasText: "Send it" }).click();
+  await expect(page.locator(".claude-item--assistant .claude-text").last()).toHaveText("Made the web copies.", { timeout: 20_000 });
+  // Drawn again once the copy is made: the stylesheet loads it from its bytes, not from the site.
+  await frameReady(page);
+  const main = frame(page).locator("main");
+  await expect.poll(() => main.evaluate((element) => element.ownerDocument.defaultView.getComputedStyle(element).backgroundImage)).toMatch(/^url\("blob:/);
 });
 
 // A placed file's stored record (its working copy in sessionStorage).
