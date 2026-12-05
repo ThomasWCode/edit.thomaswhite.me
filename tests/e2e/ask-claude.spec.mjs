@@ -1228,20 +1228,54 @@ test("the history is kept after each round of tools, so a reload mid-request doe
   release();
 });
 
-test("Ask Claude shows `code` and fenced blocks as code, as text, over a reload", async ({ page }) => {
+test("Ask Claude shows its Markdown as elements, its text as text, over a reload", async ({ page }) => {
   const fake = await createFake();
-  const answer = "Run `npm test` first, then:\n```powershell\nnpm run dev\n```\n`<b>x</b>` is text, and a lone ` stays.";
-  const anthropic = createFakeAnthropic({ turns: [{ content: [{ type: "text", text: answer }], stop_reason: "end_turn" }] });
+  const answer = [
+    "## What I changed",
+    "",
+    "I made the intro **shorter** and *calmer*, in `index.html`:",
+    "",
+    "1. Read the page",
+    "2. Changed one line",
+    "   - [x] checked the links",
+    "",
+    "| File | Lines |",
+    "|---|--:|",
+    "| `index.html` | 1 |",
+    "",
+    "> Quoted *note*",
+    "",
+    "```powershell",
+    "npm test",
+    "```",
+    "",
+    "See [the site](https://new.thomaswhite.me/) or [this](javascript:alert(1)). <b>Not bold</b> and a lone ` stays.",
+  ].join("\n");
+  const anthropic = createFakeAnthropic({ turns: [{ content: [{ type: "thinking", thinking: "Check **this**." }, { type: "text", text: answer }], stop_reason: "end_turn" }] });
   await openEditor(page, fake, { beforeLoad: (page) => routeClaude(page, anthropic) });
   await page.locator("#claude-button").click();
-  await send(page, "How do I test it?");
+  await send(page, "What did you change?");
 
   const shown = async () => {
     const text = page.locator(".claude-item--assistant .claude-text").last();
-    await expect(text.locator("code.claude-code")).toHaveText(["npm test", "<b>x</b>"]);
-    await expect(text.locator("code.claude-code-block")).toHaveText("npm run dev");
+    await expect(text.locator("h4")).toHaveText("What I changed");
+    await expect(text.locator("strong")).toHaveText("shorter");
+    await expect(text.locator("em")).toHaveText(["calmer", "note"]);
+    await expect(text.locator("code.claude-code")).toHaveText(["index.html", "index.html"]);
+    await expect(text.locator("ol > li")).toHaveCount(2);
+    await expect(text.locator("ol ul input[type=checkbox]")).toBeChecked();
+    await expect(text.locator("table th")).toHaveText(["File", "Lines"]);
+    await expect(text.locator("table td.claude-align-right")).toHaveText("1");
+    await expect(text.locator("blockquote")).toHaveText("Quoted note");
+    await expect(text.locator("pre.claude-code-block")).toHaveText("npm test");
+    await expect(text.locator("pre.claude-code-block")).toHaveAttribute("data-lang", "powershell");
+    // Only the http link is a link; the HTML is text.
+    await expect(text.locator("a")).toHaveCount(1);
+    await expect(text.locator("a")).toHaveAttribute("href", "https://new.thomaswhite.me/");
+    await expect(text.locator("a")).toHaveAttribute("rel", "noopener noreferrer");
     await expect(text.locator("b")).toHaveCount(0);
-    await expect(text).toHaveText("Run npm test first, then:npm run dev<b>x</b> is text, and a lone ` stays.");
+    await expect(text.locator("p").last()).toHaveText("See the site or this. <b>Not bold</b> and a lone ` stays.");
+    await expect(page.locator(".claude-thinking-text strong").last()).toHaveText("this");
   };
   await shown();
   await page.reload();
