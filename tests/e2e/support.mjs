@@ -5,7 +5,7 @@
 import { expect } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import { createFakeGitHub } from "../../dev/fake-github.js";
-import { activeTarget } from "../../src/config.js";
+import { activeTarget, notes as notesRepo } from "../../src/config.js";
 
 const FIXTURES = new URL("../fixtures/site/", import.meta.url);
 const WORKER = "https://site-editor-auth.thomaswhite.workers.dev";
@@ -36,6 +36,13 @@ export async function createFake(options = {}) {
       .map((path) => [path, fixtureOrPlaceholder(path)]),
   );
   return createFakeGitHub({ owner: TARGET.owner, repo: TARGET.repo, files, tokens: ["ghu_test"], ciReads: 1, workflowReads: 1, ...options });
+}
+
+// The editor's own repository, where Tom's notes are kept (config.js,
+// `notes`): pass it to createFake as `others: [notesFake]`. Without it, that
+// repository answers 404, as GitHub does when the App isn't installed there.
+export async function createNotesFake(options = {}) {
+  return createFakeGitHub({ owner: notesRepo.owner, repo: notesRepo.repo, files: new Map([["README.md", "# edit.thomaswhite.me\n"]]), tokens: ["ghu_test"], ...options });
 }
 
 const cors = (origin) => ({
