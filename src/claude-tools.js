@@ -144,8 +144,10 @@ export const TOOLS = [
 export const WEB_SEARCH_MAX_USES = 10;
 export const WEB_SEARCH = { type: "web_search_20260318", name: "web_search", max_uses: WEB_SEARCH_MAX_USES, allowed_callers: ["direct"] };
 
-// The tools for one request. The tools come first in the prompt cache, so
-// ticking or unticking Web search reads the whole conversation again.
+// The tools for one request. They must stay the same for a whole
+// conversation: Claude's thinking blocks are bound to the tools they were made
+// with, and the API refuses (400) a request whose tools differ. So Web search
+// is set as a conversation starts (claude-panel.js).
 export function toolsFor({ webSearch = false } = {}) {
   return webSearch ? [...TOOLS, WEB_SEARCH] : TOOLS;
 }

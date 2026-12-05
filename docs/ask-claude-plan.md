@@ -56,6 +56,7 @@ Planned on 4 December 2026 with Tom; being built in stages (see "Status"). When 
   - **Search queries are the one way a conversation's words reach a third party** (Anthropic's search provider). The prompt tells Claude never to put details from the Record, the blog sources or an upload into one, and each query is shown in the conversation.
   - **Sources are listed under each answer** that cites the web, as Anthropic's terms ask of answers built on its search.
   - **No web fetch:** Tom asked for search. Fetching a page Claude found would add a second way out for private text.
+  - **The box is set per conversation, not per request:** Claude's thinking blocks are bound to the tools they were made with, so a request with web search added or taken away mid-conversation is refused with a 400 (checked live). The box locks once a conversation starts; New conversation changes it.
 
 ## What Tom asked for
 

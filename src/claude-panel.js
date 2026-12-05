@@ -53,8 +53,11 @@ const modelLabel = (id) => modelInfo(id)?.label ?? id;
 // keys has only its id.
 const uploadKey = (upload) => upload.key ?? upload.id;
 
+// webSearch is set with `system` as the conversation starts and kept for it:
+// Claude's thinking blocks are bound to the tools they were made with, so a
+// request with other tools fails (one stored before web search has none).
 function emptyConversation() {
-  return { version: 2, system: null, messages: [], items: [], dollars: 0, unpriced: 0, lastStop: null, uploads: [] };
+  return { version: 2, system: null, webSearch: false, messages: [], items: [], dollars: 0, unpriced: 0, lastStop: null, uploads: [] };
 }
 
 // A stored conversation, a version 1 one (before uploads) brought up to 2.
@@ -245,9 +248,20 @@ export function createClaudePanel({ root, target, workspace, getClient, store, s
     EFFORTS.map((effort) => h("option", { value: effort }, EFFORT_LABELS[effort])),
   );
   effortSelect.value = readSetting(storage, EFFORT_KEY, EFFORTS, DEFAULT_EFFORT);
-  // Off unless Tom ticks it; remembered per device like the model.
-  const webSearchBox = h("input", { type: "checkbox", class: "claude-check", onChange: changeWebSearch });
-  webSearchBox.checked = readSetting(storage, WEB_SEARCH_KEY, ["on", "off"], "off") === "on";
+  // Off unless Tom ticks it; remembered per device, for each new conversation
+  // (in memory too, should the browser refuse to store it). Once a
+  // conversation has started, the box shows its own setting, locked.
+  let webSearchWanted = readSetting(storage, WEB_SEARCH_KEY, ["on", "off"], "off") === "on";
+  const webSearchBox = h("input", {
+    type: "checkbox",
+    class: "claude-check",
+    onChange: () => {
+      webSearchWanted = webSearchBox.checked;
+      writeSetting(storage, WEB_SEARCH_KEY, webSearchWanted ? "on" : "off");
+    },
+  });
+  webSearchBox.checked = webSearchWanted;
+  const webSearchLabel = h("label", { class: "claude-setting claude-setting--check" }, webSearchBox, "Web search");
 
   const total = h("p", { class: "claude-total", title: "An estimate from Anthropic's prices. The Claude Console has the exact figure." });
   const log = h("div", { class: "claude-log", role: "log", "aria-label": "Conversation with Claude" });
@@ -308,7 +322,7 @@ export function createClaudePanel({ root, target, workspace, getClient, store, s
       { class: "claude-settings" },
       h("label", { class: "claude-setting" }, "Model ", modelSelect),
       h("label", { class: "claude-setting" }, "Effort ", effortSelect),
-      h("label", { class: "claude-setting claude-setting--check", title: `Let Claude search the web: up to ${WEB_SEARCH_MAX_USES} searches a request, at $10 per 1,000 searches, plus the results as input` }, webSearchBox, "Web search"),
+      webSearchLabel,
     ),
     total,
     review,
@@ -452,7 +466,12 @@ export function createClaudePanel({ root, target, workspace, getClient, store, s
     newButton.disabled = busy;
     modelSelect.disabled = busy;
     effortSelect.disabled = busy;
-    webSearchBox.disabled = busy;
+    const started = conversation.system !== null;
+    webSearchBox.checked = started ? conversation.webSearch === true : webSearchWanted;
+    webSearchBox.disabled = busy || started;
+    webSearchLabel.title = started
+      ? `Web search is ${webSearchBox.checked ? "on" : "off"} for this conversation: Claude's earlier thinking is tied to its tools, so New conversation changes it.`
+      : `Let Claude search the web in this conversation: up to ${WEB_SEARCH_MAX_USES} searches a request, at $10 per 1,000 searches, plus the results as input.`;
     root.dataset.running = String(busy);
   }
 
@@ -528,7 +547,10 @@ export function createClaudePanel({ root, target, workspace, getClient, store, s
         return;
       }
     }
-    if (conversation.system === null) conversation.system = systemPrompt({ siteAgents: await readSiteAgents() });
+    if (conversation.system === null) {
+      conversation.system = systemPrompt({ siteAgents: await readSiteAgents() });
+      conversation.webSearch = webSearchWanted;
+    }
     conversation.messages = addUserTurn(conversation.messages, userContent({ text, openPath: currentPath(), quotes, uploads }));
     conversation.uploads.push(...uploads);
     addItem({ type: "user", text, quotes, uploads: uploads.map(({ id, name }) => ({ id, name })) });
@@ -630,7 +652,7 @@ export function createClaudePanel({ root, target, workspace, getClient, store, s
   async function run() {
     const model = modelSelect.value;
     const effort = effortSelect.value;
-    const webSearch = webSearchBox.checked;
+    const webSearch = conversation.webSearch === true;
     let dollars = 0;
     let unpriced = 0;
     let searches = 0;
@@ -728,14 +750,6 @@ export function createClaudePanel({ root, target, workspace, getClient, store, s
     // The prompt cache is per model, so the next request reads the whole
     // conversation again at the new model's price.
     if (conversation.messages.length) note(`Now using ${modelLabel(modelSelect.value)}. Its first request reads the whole conversation again, at its price.`);
-  }
-
-  function changeWebSearch() {
-    writeSetting(storage, WEB_SEARCH_KEY, webSearchBox.checked ? "on" : "off");
-    // The tools come first in the prompt cache (claude-tools.js's toolsFor).
-    if (conversation.messages.length) {
-      note(`Web search is ${webSearchBox.checked ? "on" : "off"}. The next request reads the whole conversation again, as the tools changed.`);
-    }
   }
 
   async function startAgain() {

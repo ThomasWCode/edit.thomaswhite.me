@@ -1390,7 +1390,7 @@ test("Ask Claude shows its Markdown as elements, its text as text, over a reload
   await shown();
 });
 
-test("Web search is off until ticked, remembered, and its searches, sources and price are shown over a reload", async ({ page }) => {
+test("Web search is off until ticked, fixed for each conversation, and its searches, sources and price are shown over a reload", async ({ page }) => {
   const fake = await createFake();
   const prize = "https://example.org/prize";
   const anthropic = createFakeAnthropic({
@@ -1415,15 +1415,21 @@ test("Web search is off until ticked, remembered, and its searches, sources and 
   await send(page, "Hello.");
   await expect(page.locator(".claude-cost")).toHaveText("Opus 5.5, medium effort: $0.0008");
   expect(anthropic.requests[0].body.tools.map((tool) => tool.name)).not.toContain("web_search");
+  // Claude's thinking is bound to the tools, so a started conversation keeps its own.
+  await expect(box).toBeDisabled();
+  await expect(page.locator(".claude-setting--check")).toHaveAttribute("title", /off for this conversation.*New conversation changes it/);
 
+  await page.locator(".claude-actions button", { hasText: "New conversation" }).click();
+  await page.locator("#confirm-dialog .dialog-actions .button--primary").click();
+  await expect(box).toBeEnabled();
   await box.check();
-  await expect(page.locator(".claude-note").last()).toHaveText("Web search is on. The next request reads the whole conversation again, as the tools changed.");
   await send(page, "Who won the prize?");
   await expect(page.locator(".claude-cost").last()).toHaveText("Opus 5.5, medium effort: $0.0108, 1 web search included");
   expect(anthropic.requests[1].body.tools.at(-1)).toEqual({ type: "web_search_20260318", name: "web_search", max_uses: 10, allowed_callers: ["direct"] });
 
   const shown = async () => {
     await expect(box).toBeChecked();
+    await expect(box).toBeDisabled();
     await expect(page.locator(".claude-tool")).toHaveText(["Searched the web for “physics prize”: 1 result"]);
     // The search's line sits between the text before it and the text after it.
     await expect(page.locator(".claude-item--assistant .claude-text").nth(-2)).toHaveText("I'll check.");
@@ -1431,10 +1437,16 @@ test("Web search is off until ticked, remembered, and its searches, sources and 
     await expect(page.locator(".claude-sources a")).toHaveText(["Prize page"]);
     await expect(page.locator(".claude-sources a")).toHaveAttribute("href", prize);
     await expect(page.locator(".claude-sources a")).toHaveAttribute("rel", "noopener noreferrer");
-    await expect(page.locator(".claude-total")).toHaveText("This conversation: $0.0116");
+    await expect(page.locator(".claude-total")).toHaveText("This conversation: $0.0108");
   };
   await shown();
   await page.reload();
   await expect(page.locator("#claude-panel")).toBeVisible();
   await shown();
+
+  // The choice is remembered for the next conversation.
+  await page.locator(".claude-actions button", { hasText: "New conversation" }).click();
+  await page.locator("#confirm-dialog .dialog-actions .button--primary").click();
+  await expect(box).toBeEnabled();
+  await expect(box).toBeChecked();
 });
