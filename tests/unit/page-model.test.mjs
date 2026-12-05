@@ -10,7 +10,7 @@ import {
   LOCK_REASONS,
   PageModelError,
 } from "../../src/page-model.js";
-import { FRAME_CSP, renderCopy } from "../../src/render-copy.js";
+import { FRAME_CSP, linkedPaths, renderCopy, styleForFrame } from "../../src/render-copy.js";
 import { loadModel, ORIGINS, PAGE_FILES, readFixture } from "../support/fixtures.mjs";
 
 // Editable-block counts per page (tests/fixtures/site/SOURCE.md): a fixture
@@ -297,6 +297,92 @@ test("the render copy makes the site's own addresses absolute, as Firefox's prel
     ["source", { src: "https://new.thomaswhite.me/Images/f.mp4" }],
     ["a", { href: "/programming/" }],
   ]);
+});
+
+test("the render copy points a stylesheet the editor holds at its blob: URL, and keeps the others on the site", () => {
+  const source = [
+    '<!doctype html><html><head><title>T</title><link rel="stylesheet" href="/CSS/general.css"><link rel="stylesheet" href="CSS/index.css?v=2">',
+    '<link rel="stylesheet" href="/CSS/new.css"></head><body><main><p>Words</p></main></body></html>',
+  ].join("");
+  const model = buildPageModel(source, { path: "index.html" });
+  const localFiles = new Map([
+    ["CSS/index.css", "blob:http://127.0.0.1:4174/1"],
+    ["CSS/new.css", "blob:http://127.0.0.1:4174/2"],
+  ]);
+  const copy = renderCopy(model, { ...ORIGINS, localFiles });
+  const links = [...copy.matchAll(/<link rel="stylesheet" href="([^"]*)"/g)].map((match) => match[1]);
+  assert.deepEqual(links, [
+    "https://new.thomaswhite.me/CSS/general.css",
+    "blob:http://127.0.0.1:4174/1",
+    "blob:http://127.0.0.1:4174/2",
+    // frame.css stays last, so the edit states win.
+    "http://127.0.0.1:4174/frame.css",
+  ]);
+});
+
+test("a page's linked paths are its <link>s' addresses on the site, as the frame resolves them", () => {
+  const source = [
+    '<!doctype html><html><head><title>T</title><link rel="stylesheet" href="/CSS/general.css"><link rel="stylesheet" href="CSS/blog.css?v=2">',
+    '<link rel="icon" href="favicon.png"><link rel="canonical" href="https://thomaswhite.me/"><link rel="stylesheet" href="https://example.com/x.css">',
+    '<noscript><link rel="stylesheet" href="/CSS/noscript.css"></noscript></head><body><main><p>Words</p></main></body></html>',
+  ].join("");
+  const model = buildPageModel(source, { path: "blog/index.html" });
+  // The frame's <base> is the site's root, so a relative address resolves from it; a <noscript> is removed.
+  assert.deepEqual([...linkedPaths(model, ORIGINS.assetsOrigin)], ["CSS/general.css", "CSS/blog.css", "favicon.png"]);
+});
+
+test("a stylesheet shown from a blob: URL has its addresses made absolute as the site's file resolves them", () => {
+  const css = [
+    "@font-face {",
+    '  font-family: "Inter";',
+    '  src: url("/Fonts/Inter-Variable.woff2") format("woff2");',
+    "}",
+    "@import 'print.css' print;",
+    "@IMPORT url(../shared/base.css);",
+    "@import /* a comment */ \"spaced.css\";",
+    ".card { background: URL( ../Images/card texture.svg ); }",
+    ".card { background-image: url( 'card (1).png' ), url(b.svg); }",
+    ".hero { background-image: image-set(\"hero.webp\" 1x, url(hero-2x.webp) 2x); }",
+    ".old { background-image: -webkit-image-set('old.png' 1x); }",
+    ".cdn { background: url(//cdn.example.com/x.png); }",
+  ].join("\n");
+  assert.equal(
+    styleForFrame(css, "CSS/general.css", ORIGINS.assetsOrigin),
+    [
+      "@font-face {",
+      '  font-family: "Inter";',
+      '  src: url("https://new.thomaswhite.me/Fonts/Inter-Variable.woff2") format("woff2");',
+      "}",
+      '@import "https://new.thomaswhite.me/CSS/print.css" print;',
+      '@IMPORT url("https://new.thomaswhite.me/shared/base.css");',
+      '@import /* a comment */ "https://new.thomaswhite.me/CSS/spaced.css";',
+      // A space inside an unquoted url() makes it a bad url, left alone.
+      ".card { background: URL( ../Images/card texture.svg ); }",
+      '.card { background-image: url( "https://new.thomaswhite.me/CSS/card%20(1).png" ), url("https://new.thomaswhite.me/CSS/b.svg"); }',
+      '.hero { background-image: image-set("https://new.thomaswhite.me/CSS/hero.webp" 1x, url("https://new.thomaswhite.me/CSS/hero-2x.webp") 2x); }',
+      '.old { background-image: -webkit-image-set("https://new.thomaswhite.me/CSS/old.png" 1x); }',
+      // A blob: URL has no host either, so a protocol-relative address is given one.
+      '.cdn { background: url("https://cdn.example.com/x.png"); }',
+    ].join("\n"),
+  );
+});
+
+test("a stylesheet shown from a blob: URL keeps every other string, comment and address as written", () => {
+  const css = [
+    "/* url(comment.png) @import 'commented.css'; */",
+    '.a::before { content: "url(not-an-address.png)"; }',
+    ".b::before { content: '@import \"quoted.css\"'; }",
+    '.c { font-family: "image-set"; }',
+    ".d { mask: url(#mask); background: url(data:image/png;base64,AAAA), url('https://example.com/x.png'); }",
+    ".e { background: url(a\\(b.png), url(\"c\\\"d.png\"); }",
+    ".f { background: myurl(f.png); }",
+    ".g\\(h { color: red; }",
+    ".i { background: url(); content: '' }",
+    '.j { background: url("unclosed.png',
+    "}",
+    "/* an unclosed comment",
+  ].join("\n");
+  assert.equal(styleForFrame(css, "CSS/general.css", ORIGINS.assetsOrigin), css);
 });
 
 test("the render copy keys an element whose unquoted value ends in /, which is the value's, not a self-closing slash", () => {
