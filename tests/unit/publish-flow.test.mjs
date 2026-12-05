@@ -337,20 +337,22 @@ test("a failed author check is a check like CI's, and Fix author check comments 
   assert.match(fake.fileAt("edits", "physics.html"), /Thinking again/);
 });
 
-test("an author check that can't be read (no Commit statuses permission) doesn't stop the rest", async () => {
-  const { fake, flow } = await setup({
-    wrapFetch: (fetch) => async (url, init = {}) =>
-      /\/commits\/[0-9a-f]+\/status/.test(String(url))
-        ? new Response(JSON.stringify({ message: "Resource not accessible by integration" }), { status: 403, headers: { "Content-Type": "application/json" } })
-        : fetch(url, init),
-  });
-  const loaded = await flow.load();
-  await flow.save([await change("physics.html", "Thinking about things", "Thinking!", loaded.files.get("physics.html"), fake)], "one");
-  await flow.publish();
-  assert.equal(await untilSettled(flow), "publishable", "GitHub's own rules still refuse a merge it fails");
-  assert.equal(flow.state.checks.at(-1).state, "unknown");
-  assert.match(flow.state.notice, /couldn't be read: the GitHub App needs Commit statuses \(read\)/);
-  assert.equal(flow.state.authorCheckAction, null);
+test("an author check that can't be read (no Commit statuses permission: 403, or 404 to hide it) doesn't stop the rest", async () => {
+  for (const [status, message] of [[403, "Resource not accessible by integration"], [404, "Not Found"]]) {
+    const { fake, flow } = await setup({
+      wrapFetch: (fetch) => async (url, init = {}) =>
+        /\/commits\/[0-9a-f]+\/status/.test(String(url))
+          ? new Response(JSON.stringify({ message }), { status, headers: { "Content-Type": "application/json" } })
+          : fetch(url, init),
+    });
+    const loaded = await flow.load();
+    await flow.save([await change("physics.html", "Thinking about things", "Thinking!", loaded.files.get("physics.html"), fake)], "one");
+    await flow.publish();
+    assert.equal(await untilSettled(flow), "publishable", `${status}: GitHub's own rules still refuse a merge it fails`);
+    assert.equal(flow.state.checks.at(-1).state, "unknown");
+    assert.match(flow.state.notice, /couldn't be read: the GitHub App needs Commit statuses \(read\)/);
+    assert.equal(flow.state.authorCheckAction, null);
+  }
 });
 
 test("the merge is refused, and checks re-read, when the head moved after they passed", async () => {

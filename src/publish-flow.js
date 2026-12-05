@@ -570,7 +570,9 @@ export function createPublishFlow({ client, target, sleep = (ms) => new Promise(
     } catch (error) {
       // Without the App's Commit statuses permission (a private site
       // repository) the author check can't be read; the rest still can.
-      if (!(error instanceof GitHubError) || error.status !== 403 || error.code === "rate_limited") throw error;
+      // GitHub may answer 404 rather than 403 to hide it: the head was just
+      // read from the pull request, so a 404 can't mean the commit is gone.
+      if (!(error instanceof GitHubError) || ![403, 404].includes(error.status) || error.code === "rate_limited") throw error;
       statuses = null;
     }
     const summary = summariseChecks(runs, target.requiredChecks, statuses, [authorName]);

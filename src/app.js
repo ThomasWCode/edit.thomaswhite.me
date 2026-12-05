@@ -2169,12 +2169,12 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
       status = state.deploy && state.deploy.status === "completed" ? `Published: ${new URL(target.assets).host} is up to date.` : state.notice;
     }
     else if (state.pr) {
-      const done = state.checks.filter((check) => check.state === "passed" || check.state === "failed").length;
+      const done = state.checks.filter((check) => ["passed", "failed", "unknown"].includes(check.state)).length;
       status = state.phase === "publishable"
         ? `Pull request #${state.pr.number} is ready to merge.`
-        : state.phase === "attention"
+        : state.phase === "attention" || state.authorCheckAction
           ? `Pull request #${state.pr.number}: ${state.notice}`
-          : `Pull request #${state.pr.number}: checks running (${done} of ${target.requiredChecks.length + 1} done).`;
+          : `Pull request #${state.pr.number}: checks running (${done} of ${state.checks.length || target.requiredChecks.length + 1} done).`;
     } else if (state.aheadBy > 0) {
       const behind = state.behindBy > 0 && !state.notice ? " main has moved on since: Update from main is in Publish." : "";
       status = `${state.notice ? `${state.notice} ` : ""}Saved on edits: ${state.changedPaths.length} ${state.changedPaths.length === 1 ? "file differs" : "files differ"} from main. Publish when ready.${behind}`;
