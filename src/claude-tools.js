@@ -557,8 +557,10 @@ export function createToolRunner({ workspace, target, search }) {
     return [`Prepare media made ${prepared.outputs.length} ${prepared.outputs.length === 1 ? "file" : "files"}:`, ...lines].join("\n");
   }
 
-  // Repositories GitHub refused to Tom's token but showed without it: an App's
-  // user token may not reach a public repository the App isn't installed on.
+  // Repositories GitHub said weren't there for Tom's token (a 404) but showed
+  // without it: an App's user token may not reach a public repository the App
+  // isn't installed on. A plain 403 is one endpoint the App has no permission
+  // for, so it's read without the token that once, and not remembered.
   const readAnonymously = new Set();
 
   async function github(input, effects) {
@@ -581,7 +583,7 @@ export function createToolRunner({ workspace, target, search }) {
         try {
           answer = await workspace.githubGet(request.url, { anonymous: true });
           anonymous = true;
-          readAnonymously.add(scope);
+          if (error.code === "not_found") readAnonymously.add(scope);
         } catch (again) {
           throw githubRefusal(again.code === "not_found" ? error : again, request);
         }

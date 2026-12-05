@@ -478,9 +478,9 @@ test("the github tool reads with Tom's sign-in and sends the trimmed JSON", asyn
   assert.deepEqual(effects.privateRead, []);
 });
 
-test("a public repository GitHub refuses to Tom's token is read without it, and so on after that", async () => {
+test("a public repository GitHub doesn't show Tom's token is read without it, and so on after that", async () => {
   const path = "repos/example-org/example-project/pulls/7";
-  const space = githubSpace({ [path]: { number: 7 }, [`${path}/reviews`]: [] }, { refuse: () => new GitHubError({ status: 403, code: "http_error", message: "Resource not accessible by integration" }) });
+  const space = githubSpace({ [path]: { number: 7 }, [`${path}/reviews`]: [] }, { refuse: () => new GitHubError({ status: 404, code: "not_found", message: "Not Found" }) });
   const runTool = createToolRunner({ workspace: space, target, search });
   const first = await runTool(call("github", { path }));
   assert.match(first.result.content, /read without Tom's sign-in, as a public repository/);
@@ -490,6 +490,22 @@ test("a public repository GitHub refuses to Tom's token is read without it, and 
     { url: path, anonymous: false },
     { url: path, anonymous: true },
     { url: `${path}/reviews`, anonymous: true },
+  ]);
+});
+
+test("a plain 403 is read without the token that once, and the next read tries the token again (Claude's review, PR #38)", async () => {
+  const path = "repos/example-org/example-project/issues/7";
+  const forbidden = new GitHubError({ status: 403, code: "http_error", message: "Resource not accessible by integration" });
+  const space = githubSpace({ [path]: { number: 7 }, "repos/example-org/example-project/pulls/7": { number: 7 } }, { refuse: (url) => (url === path ? forbidden : null) });
+  const runTool = createToolRunner({ workspace: space, target, search });
+  const first = await runTool(call("github", { path }));
+  assert.match(first.result.content, /read without Tom's sign-in, as a public repository/);
+  const second = await runTool(call("github", { path: "repos/example-org/example-project/pulls/7" }));
+  assert.doesNotMatch(second.result.content, /without Tom's sign-in/);
+  assert.deepEqual(space.reads, [
+    { url: path, anonymous: false },
+    { url: path, anonymous: true },
+    { url: "repos/example-org/example-project/pulls/7", anonymous: false },
   ]);
 });
 
