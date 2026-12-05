@@ -31,12 +31,27 @@ export function wordsOf(texts) {
 // The runs of words that differ, in order: each has the live words dropped and
 // the draft words added.
 export function changesBetween(live, draft) {
+  // Each distinct word as a number, so that the pairs below compare numbers:
+  // comparing the words' text there, millions of times, is what would hold up
+  // typing (the editor compares again at each keystroke; the site only once).
+  const numbers = new Map();
+  const numbered = (words) =>
+    Int32Array.from(words, (word) => {
+      if (!numbers.has(word.text)) numbers.set(word.text, numbers.size);
+      return numbers.get(word.text);
+    });
+  const liveWords = numbered(live);
+  const draftWords = numbered(draft);
+
   // shared[i][j]: how many words live from i on and draft from j on have in
   // common, in order (the longest common subsequence).
   const shared = Array.from({ length: live.length + 1 }, () => new Uint16Array(draft.length + 1));
   for (let i = live.length - 1; i >= 0; i -= 1) {
+    const row = shared[i];
+    const below = shared[i + 1];
+    const word = liveWords[i];
     for (let j = draft.length - 1; j >= 0; j -= 1) {
-      shared[i][j] = live[i].text === draft[j].text ? shared[i + 1][j + 1] + 1 : Math.max(shared[i + 1][j], shared[i][j + 1]);
+      row[j] = word === draftWords[j] ? below[j + 1] + 1 : Math.max(below[j], row[j + 1]);
     }
   }
 
@@ -45,7 +60,7 @@ export function changesBetween(live, draft) {
   let i = 0;
   let j = 0;
   while (i < live.length || j < draft.length) {
-    if (i < live.length && j < draft.length && live[i].text === draft[j].text) {
+    if (i < live.length && j < draft.length && liveWords[i] === draftWords[j]) {
       change = null;
       i += 1;
       j += 1;

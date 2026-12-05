@@ -84,6 +84,8 @@ test("the words kept are a longest common subsequence, with the site's choice be
   // Within a run the order of the two versions' words is not kept, only which are dropped and added.
   assert.deepEqual(runs("one two three four", "one 2 3 four"), [["two three", "2 3"]]);
   assert.deepEqual(runs("x y z", "x y z"), []);
+  // Words are told apart by their text alone, whatever it spells.
+  assert.deepEqual(runs("constructor __proto__ toString", "toString __proto__ constructor"), [["", "toString __proto__"], ["__proto__ toString", ""]]);
 });
 
 test("applying the ranges gives the other version's words", () => {
