@@ -461,6 +461,48 @@ test("an image saved but not yet published is read from edits after a reload, fo
   await expect(page.locator("#stage-message")).toHaveText("");
 });
 
+test("a page Claude changed to name saved media isn't drawn over another page Tom opened while the media was read", async ({ page }) => {
+  const fake = await createFake();
+  const figure = '<img src="/Images/later.png" alt="Later" width="24" height="24">';
+  const anthropic = createFakeAnthropic({
+    turns: [
+      { content: [{ type: "tool_use", id: "toolu_1", name: "str_replace_based_edit_tool", input: { command: "str_replace", path: "index.html", old_str: LINE, new_str: `${LINE}\n${figure}` } }], stop_reason: "tool_use" },
+      { content: [{ type: "text", text: "Added the picture." }], stop_reason: "end_turn" },
+    ],
+  });
+  await openEditor(page, fake, { beforeLoad: (page) => routeClaude(page, anthropic) });
+  // Saved on edits from another device, not yet published, and named by no page yet.
+  await fake.fetch(`https://api.github.com/repos/${TARGET.owner}/${TARGET.repo}/git/refs`, {
+    method: "POST",
+    headers: { Authorization: "Bearer ghu_test", "Content-Type": "application/json" },
+    body: JSON.stringify({ ref: "refs/heads/edits", sha: fake.head("main") }),
+  });
+  await fake.commitAs("edits", { "Images/later.png": "pixels" });
+  await page.reload();
+  await frameReady(page);
+  let release;
+  let asked;
+  const held = new Promise((resolve) => (release = resolve));
+  const reading = new Promise((resolve) => (asked = resolve));
+  const sha = await gitBlobSha("pixels");
+  await page.route((url) => new URL(url).pathname.endsWith(`/git/blobs/${sha}`), async (route) => {
+    asked();
+    await held;
+    await route.fallback();
+  });
+  await page.locator("#claude-button").click();
+  await send(page, "Add the later picture to the intro.");
+  await reading;
+  // While Home's picture is read, Tom opens another page, which is drawn.
+  await page.locator("#page-list .file-link", { hasText: "Physics & Ideas" }).first().click();
+  await frameReady(page);
+  release();
+  await expect(page.locator(".claude-item--assistant .claude-text").last()).toHaveText("Added the picture.");
+  await frameReady(page);
+  await expect(frame(page).locator('img[alt="Later"]')).toHaveCount(0);
+  await expect(page.locator('#page-list [aria-current="page"]')).toContainText("Physics & Ideas");
+});
+
 test("Save's checks judge the site as the commit leaves it: a link to a page still waiting for review is missing", async ({ page }) => {
   const fake = await createFake();
   const edit = (id, input) => ({ type: "tool_use", id, name: "str_replace_based_edit_tool", input });

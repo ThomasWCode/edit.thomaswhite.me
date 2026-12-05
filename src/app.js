@@ -1198,7 +1198,8 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
     if (!shown || shown === entry || shown.kind !== "page" || shown.status !== "ready") return;
     if (!linkedPaths(shown.model, target.assets).has(entry.path)) return;
     await savedMediaReady(shown);
-    await preview.render(shown.model);
+    // Unless Tom opened another file meanwhile, which is then the one drawn.
+    if (shown === current()) await preview.render(shown.model);
   }
 
   // ---- Saved media in the preview -----------------------------------------------
@@ -1220,6 +1221,7 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
     ".avif": "image/avif",
     ".svg": "image/svg+xml",
     ".mp4": "video/mp4",
+    ".m4v": "video/mp4",
     ".webm": "video/webm",
     ".mov": "video/quicktime",
   };
@@ -1507,9 +1509,10 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
     recordAction(entry, "Changed by Claude", { reshaped: true, byClaude: true });
     if (entry === current()) {
       if (entry.kind === "page") {
-        // The change may name an image saved but not yet published.
+        // The change may name an image saved but not yet published. Tom may
+        // open another file meanwhile, which is then the one drawn.
         await savedMediaReady(entry);
-        await preview.render(entry.model);
+        if (entry === current()) await preview.render(entry.model);
       } else showText(entry);
     }
     await restyleShownPage(entry);
