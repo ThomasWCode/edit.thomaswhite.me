@@ -11,8 +11,10 @@
 // - every element under main gets data-edit-key, and blocks, drafts, links,
 //   images and locked parts get data-edit-role; editable blocks and images get
 //   tabindex="0" so they can be reached from the keyboard;
-// - a src, poster or srcset naming a file not yet on the site (one Claude
-//   placed, waiting to be saved) points at its blob: URL in `localFiles`;
+// - a src, poster, srcset or <link> href naming a file the editor shows from
+//   its own copy (one Claude placed, waiting to be saved, or a stylesheet the
+//   editor holds: styleForFrame() below) points at its blob: URL in
+//   `localFiles`;
 // - every other src, poster, srcset and <link> href on the site (relative, or
 //   from its root) is made absolute: Firefox's preloader ignores a srcdoc
 //   document's <base>, and would first ask the editor's own origin for each.
@@ -99,6 +101,125 @@ function frameValue(name, value, localFiles, assetsOrigin) {
     result += (url ?? address) + rest;
   }
   return changed ? result + value.slice(index) : null;
+}
+
+// ---- A stylesheet shown from the editor's copy ----
+//
+// The preview loads such a stylesheet from a blob: URL, which has no folder
+// for its addresses to resolve against. So each address the site's file
+// would load (in a url(), an @import string or an image-set() string) is
+// made absolute, as the file at `path` on the site resolves it; everything
+// else is kept as written. An address holding a CSS escape, one with a
+// scheme and a fragment alone (url(#id) names the page's own element) are
+// left as they are.
+
+// The index just past the string starting at `start`, or at the newline that
+// ends it unclosed.
+function stringEnd(css, start) {
+  const quote = css[start];
+  let index = start + 1;
+  while (index < css.length) {
+    const char = css[index];
+    if (char === quote) return index + 1;
+    if (char === "\n") return index;
+    index += char === "\\" ? 2 : 1;
+  }
+  return css.length;
+}
+
+function absoluteAddress(address, base) {
+  const trimmed = address.trim();
+  if (!trimmed || trimmed.includes("\\") || /^([a-z][a-z0-9+.-]*:|#)/i.test(trimmed)) return null;
+  try {
+    return new URL(trimmed, base).href;
+  } catch {
+    return null;
+  }
+}
+
+const IDENTIFIER = /(?:[A-Za-z0-9_\-\u0080-￿]|\\[^\n])+/y;
+
+export function styleForFrame(css, path, assetsOrigin) {
+  const base = `${assetsOrigin}/${path}`;
+  const splices = [];
+  // A string of the site's text as an absolute address, always in double
+  // quotes: a URL's serialisation percent-encodes any " it holds.
+  const swap = (start, end, address) => {
+    const href = absoluteAddress(address, base);
+    if (href) splices.push({ start, end, text: `"${href}"` });
+  };
+  const swapString = (start, end) => {
+    if (end - start >= 2 && css[end - 1] === css[start]) swap(start, end, css.slice(start + 1, end - 1));
+  };
+  // The functions open around the scanner, innermost last, by lowercase name.
+  const open = [];
+  let importNext = false;
+  let index = 0;
+  while (index < css.length) {
+    const char = css[index];
+    if (css.startsWith("/*", index)) {
+      const end = css.indexOf("*/", index + 2);
+      index = end < 0 ? css.length : end + 2;
+      continue;
+    }
+    if (char === '"' || char === "'") {
+      const end = stringEnd(css, index);
+      if (importNext || /^(-webkit-)?image-set$/.test(open.at(-1) ?? "")) swapString(index, end);
+      importNext = false;
+      index = end;
+      continue;
+    }
+    // Whitespace keeps an @import waiting for its address.
+    if (/\s/.test(char)) {
+      index += 1;
+      continue;
+    }
+    importNext = false;
+    if (char === "@") {
+      IDENTIFIER.lastIndex = index + 1;
+      const name = IDENTIFIER.exec(css)?.[0] ?? "";
+      importNext = name.toLowerCase() === "import";
+      index += 1 + name.length;
+      continue;
+    }
+    IDENTIFIER.lastIndex = index;
+    const found = IDENTIFIER.exec(css);
+    if (found) {
+      index = IDENTIFIER.lastIndex;
+      if (css[index] !== "(") continue;
+      const name = found[0].toLowerCase();
+      index += 1;
+      if (name !== "url") {
+        open.push(name);
+        continue;
+      }
+      while (/\s/.test(css[index] ?? "")) index += 1;
+      // url("…") is a function holding a string; its ")" closes it below.
+      if (css[index] === '"' || css[index] === "'") {
+        const end = stringEnd(css, index);
+        swapString(index, end);
+        open.push(name);
+        index = end;
+        continue;
+      }
+      // url(…) unquoted runs to its ")"; one holding a quote, a "(" or a
+      // space before its end is a bad url and is left alone.
+      const start = index;
+      while (index < css.length && css[index] !== ")") index += css[index] === "\\" ? 2 : 1;
+      const raw = css.slice(start, Math.min(index, css.length));
+      if (index < css.length && !/["'(]|\S\s+\S/.test(raw)) swap(start, index, raw);
+      index += 1;
+      continue;
+    }
+    if (char === "\\") {
+      index += 2;
+      continue;
+    }
+    if (char === "(") open.push("");
+    else if (char === ")") open.pop();
+    index += 1;
+  }
+  return applySplices(css, splices);
 }
 
 export function renderCopy(model, { assetsOrigin, editorOrigin, localFiles = new Map() }) {
