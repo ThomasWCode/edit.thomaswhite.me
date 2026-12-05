@@ -789,6 +789,132 @@ h3 {
   display: none;
 }
 
+/* Claude's Markdown (claude-markdown.js): Tom's own text keeps its line
+   breaks as typed, Claude's comes as elements. */
+.panel .claude-markdown {
+  white-space: normal;
+}
+
+.panel .claude-markdown > :first-child {
+  margin-top: 0;
+}
+
+.panel .claude-markdown > :last-child {
+  margin-bottom: 0;
+}
+
+.panel .claude-markdown p {
+  margin: 0 0 0.5rem;
+}
+
+.panel .claude-markdown .claude-heading {
+  margin: 0.8rem 0 0.35rem;
+  font-size: 0.875rem;
+  line-height: 1.35;
+}
+
+.panel .claude-markdown h3.claude-heading {
+  font-size: 0.9375rem;
+}
+
+.panel .claude-markdown h6.claude-heading {
+  color: var(--muted);
+}
+
+.claude-list {
+  margin: 0 0 0.5rem;
+  padding-left: 1.3rem;
+}
+
+.claude-list .claude-list {
+  margin-bottom: 0;
+}
+
+.claude-list--loose > li + li {
+  margin-top: 0.4rem;
+}
+
+.claude-task {
+  list-style: none;
+}
+
+.claude-task > input {
+  margin: 0 0.35rem 0 -1.2rem;
+  vertical-align: -0.1em;
+}
+
+.claude-blockquote {
+  margin: 0 0 0.5rem;
+  padding-left: 0.6rem;
+  border-left: 3px solid var(--sage);
+  color: var(--muted);
+}
+
+.claude-markdown hr {
+  margin: 0.75rem 0;
+  border: 0;
+  border-top: 1px solid var(--line-strong);
+}
+
+.claude-markdown a {
+  color: var(--forest);
+}
+
+.claude-code,
+.claude-code-block {
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--warm);
+  font-family: var(--mono);
+  font-size: 0.92em;
+}
+
+.claude-code {
+  padding: 0.05rem 0.3rem;
+}
+
+.claude-code-block {
+  margin: 0 0 0.5rem;
+  padding: 0.4rem 0.55rem;
+  overflow-x: auto;
+  line-height: 1.45;
+  white-space: pre;
+}
+
+.claude-code-block code {
+  font: inherit;
+}
+
+.claude-table {
+  margin: 0 0 0.5rem;
+  overflow-x: auto;
+}
+
+.claude-table table {
+  border-collapse: collapse;
+  font-size: 0.8125rem;
+}
+
+.claude-table th,
+.claude-table td {
+  padding: 0.25rem 0.5rem;
+  border: 1px solid var(--line);
+  text-align: left;
+  vertical-align: top;
+}
+
+.claude-table th {
+  background: var(--warm);
+}
+
+.claude-table .claude-align-center {
+  text-align: center;
+}
+
+.claude-table .claude-align-right {
+  text-align: right;
+}
+
 .claude-quote {
   margin: 0 0 0.4rem;
   padding-left: 0.6rem;
@@ -813,7 +939,6 @@ h3 {
 }
 
 .panel .claude-thinking-text {
-  white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 
