@@ -212,6 +212,35 @@ test("Publish opens the pull request, waits for green checks, then merges and mo
   expect(fake.commit(fake.head("main")).parents).toHaveLength(2);
 });
 
+test("Publish lists the author check with CI's checks, and Fix author check comments its fix on the pull request", async ({ page }) => {
+  const fake = await createFake();
+  fake.settings.authorCheck = "failure";
+  await openEditor(page, fake);
+  await openPage(page, "Physics & Ideas");
+  await typeAtEnd(page, frame(page).locator("p.eyebrow", { hasText: "Thinking about things" }), " (and stuff)");
+  await page.keyboard.press("Enter");
+  await save(page);
+
+  await page.locator("#publish-button").click();
+  const dialog = page.locator("#publish-dialog");
+  await dialog.getByRole("button", { name: "Publish", exact: true }).click();
+  await expect(dialog.getByRole("link", { name: /^#1 / })).toBeVisible();
+  await dialog.getByRole("button", { name: "Refresh", exact: true }).click();
+  await expect(dialog.locator(".check--failed")).toContainText("author-check failed: 1 problem(s)");
+  const merge = dialog.getByRole("button", { name: "Merge", exact: true });
+  await expect(merge).toBeDisabled();
+  await dialog.getByRole("button", { name: "Fix author check", exact: true }).click();
+  await expect(dialog.getByRole("button", { name: "Fix author check", exact: true })).toHaveCount(0);
+  expect(fake.comments(1).map((comment) => comment.body)[0]).toBe("/author-check fix");
+
+  // The fix's push starts no CI: Start checks runs it on the rewritten head.
+  await dialog.getByRole("button", { name: "Refresh", exact: true }).click();
+  await dialog.getByRole("button", { name: "Start checks", exact: true }).click();
+  await dialog.getByRole("button", { name: "Refresh", exact: true }).click();
+  await expect(merge).toBeEnabled();
+  await expect(dialog.locator(".check--passed")).toHaveCount(4);
+});
+
 test("commit messages and pull requests: generated, editable, or suggested by AI without private text", async ({ page }) => {
   const fake = await createFake();
   const worker = await openEditor(page, fake);

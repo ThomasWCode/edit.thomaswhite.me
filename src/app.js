@@ -1937,7 +1937,7 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
     const pr = state.pr;
     const captured = state.changedPaths.some((path) => movesBaselines(target, path));
     const stepState = (done, active) => (done ? "done" : active ? "active" : "todo");
-    const icons = { passed: "✓", failed: "✗", running: "…", waiting: "·" };
+    const icons = { passed: "✓", failed: "✗", running: "…", waiting: "·", unknown: "?" };
     const steps = [];
     if (captured) {
       const run = state.baselineRun;
@@ -1966,7 +1966,7 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
         { class: `step step--${stepState(state.phase === "publishable" || state.phase === "published", state.phase === "checking")}` },
         h("span", { class: "step-title" }, "Checks"),
         state.checks.length
-          ? h("ul", { class: "check-list" }, state.checks.map((check) => h("li", { class: `check check--${check.state}` }, h("span", { class: "check-icon", "aria-hidden": "true" }, icons[check.state]), check.url ? externalLink(check.url, check.name) : check.name, h("span", { class: "small" }, ` ${check.state}`))))
+          ? h("ul", { class: "check-list" }, state.checks.map((check) => h("li", { class: `check check--${check.state}` }, h("span", { class: "check-icon", "aria-hidden": "true" }, icons[check.state]), check.url ? externalLink(check.url, check.name) : check.name, h("span", { class: "small" }, ` ${check.state}${check.state === "failed" && check.description ? `: ${check.description}` : ""}`))))
           : h("span", { class: "small" }, pr ? "Waiting for GitHub Actions to start." : "Run on the pull request (about fifteen minutes)."),
       ),
     );
@@ -1992,6 +1992,7 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
     if (state.onBranch && state.behindBy > 0) actions.push(button("Update from main", updateFromMain, { disabled: busy }));
     if (state.canRefreshScreenshots) actions.push(button("Refresh screenshots", () => runFlow(() => flow.refreshScreenshots()), { disabled: busy }));
     if (pr && state.canStartChecks && state.phase === "checking") actions.push(button("Start checks", () => runFlow(() => flow.startChecks()), { disabled: busy }));
+    if (pr && state.authorCheckAction) actions.push(button(state.authorCheckAction === "fix" ? "Fix author check" : "Run author check", () => runFlow(() => flow.fixAuthorCheck()), { disabled: busy }));
     if (pr) actions.push(button("Merge", () => runFlow(() => flow.merge()), { kind: "primary", disabled: busy || state.phase !== "publishable" }));
 
     const summary = state.changedPaths.length
@@ -2173,7 +2174,7 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
         ? `Pull request #${state.pr.number} is ready to merge.`
         : state.phase === "attention"
           ? `Pull request #${state.pr.number}: ${state.notice}`
-          : `Pull request #${state.pr.number}: checks running (${done} of ${target.requiredChecks.length} done).`;
+          : `Pull request #${state.pr.number}: checks running (${done} of ${target.requiredChecks.length + 1} done).`;
     } else if (state.aheadBy > 0) {
       const behind = state.behindBy > 0 && !state.notice ? " main has moved on since: Update from main is in Publish." : "";
       status = `${state.notice ? `${state.notice} ` : ""}Saved on edits: ${state.changedPaths.length} ${state.changedPaths.length === 1 ? "file differs" : "files differ"} from main. Publish when ready.${behind}`;
