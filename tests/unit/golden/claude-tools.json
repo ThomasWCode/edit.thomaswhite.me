@@ -1,0 +1,135 @@
+[
+  {
+    "type": "text_editor_20250728",
+    "name": "str_replace_based_edit_tool"
+  },
+  {
+    "name": "search_site",
+    "description": "Search every text file of the site (its pages, CSS, JavaScript, docs and the rest), Tom's unsaved edits included. Returns up to 100 matching lines as path:line: text.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "pattern": {
+          "type": "string",
+          "description": "Text to find, or a JavaScript regular expression when regex is true. At most 200 characters."
+        },
+        "regex": {
+          "type": "boolean",
+          "description": "Treat pattern as a regular expression. Default false."
+        },
+        "ignore_case": {
+          "type": "boolean",
+          "description": "Match regardless of case. Default false."
+        },
+        "path": {
+          "type": "string",
+          "description": "Only search this folder or file, such as CSS/ or blog/. Default: the whole site."
+        }
+      },
+      "required": [
+        "pattern"
+      ],
+      "additionalProperties": false
+    },
+    "eager_input_streaming": true
+  },
+  {
+    "name": "run_checks",
+    "description": "Run the editor's checks (the site's content rules: banned words, Liquid, links, local references and more) over the files you changed, and list what they find. Run it before you finish.",
+    "input_schema": {
+      "type": "object",
+      "properties": {},
+      "additionalProperties": false
+    },
+    "eager_input_streaming": true
+  },
+  {
+    "name": "view_image",
+    "description": "Look at one of the site's images (PNG, JPEG, GIF or WebP, at most 5 MB), or again at an image Tom uploaded. Give path or upload.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "The image's path, such as Images/gallery/stage.webp."
+        },
+        "upload": {
+          "type": "string",
+          "description": "An upload's id from Tom's message, such as u1."
+        }
+      },
+      "additionalProperties": false
+    },
+    "eager_input_streaming": true
+  },
+  {
+    "name": "place_upload",
+    "description": "Put one of Tom's uploads into the site as a new file, byte for byte (an image's original, not the copy you see): images and videos under Images/, a PDF at the top level. It waits for Tom's review like your other changes. It can't replace an existing file.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "upload": {
+          "type": "string",
+          "description": "The upload's id from Tom's message, such as u1."
+        },
+        "path": {
+          "type": "string",
+          "description": "The new file's path, such as Images/talk-2026.jpg: an image or video directly in Images/, named in lowercase words joined by hyphens; a PDF at the top level (letters, digits, '.', '_' and '-')."
+        }
+      },
+      "required": [
+        "upload",
+        "path"
+      ],
+      "additionalProperties": false
+    },
+    "eager_input_streaming": true
+  },
+  {
+    "name": "prepare_media",
+    "description": "Make the site's web copies of images and videos in Images/ (placed with place_upload, or already on GitHub) with the site's own Prepare media workflow on GitHub: WebP copies of an image at the widths you give, never wider than the original, and for a video an H.264 copy without sound plus WebP posters at those widths. Tom is asked first; it then takes a minute or two. The copies go in Images/optimized/ as new files waiting for his review: use the paths, widths and heights it returns in srcset, width and height.",
+    "input_schema": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "description": "1 to 8 files.",
+          "items": {
+            "type": "object",
+            "properties": {
+              "source": {
+                "type": "string",
+                "description": "The original's path, directly in Images/, such as Images/talk-2026.jpg."
+              },
+              "widths": {
+                "type": "array",
+                "items": {
+                  "type": "integer"
+                },
+                "description": "1 to 8 widths in pixels, from 16 to 4096: an image's copies, or a video's posters."
+              },
+              "poster_at": {
+                "type": "number",
+                "description": "Videos only: the second the poster is taken at (0 if left out)."
+              },
+              "max_width": {
+                "type": "integer",
+                "description": "Videos only: the widest the video copy may be (its own width if left out)."
+              }
+            },
+            "required": [
+              "source",
+              "widths"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "items"
+      ],
+      "additionalProperties": false
+    },
+    "eager_input_streaming": true
+  }
+]
