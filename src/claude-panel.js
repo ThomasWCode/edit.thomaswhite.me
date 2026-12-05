@@ -6,10 +6,12 @@
 // What each request costs is shown as it arrives, with the conversation's
 // running total; nothing stops because of cost (decision 7). The conversation
 // is kept in IndexedDB (claude-store.js), so a reload or a sign-in round trip
-// keeps it. Text from Claude is shown as text, never parsed as HTML.
+// keeps it. Claude's Markdown is shown as elements built from
+// claude-markdown.js's tree, its text set as text, never parsed as HTML.
 
 import { isSignedOut } from "./claude-client.js";
 import { addUserTurn, MAX_TOOL_TURNS, runRequest } from "./claude-loop.js";
+import { parseMarkdown } from "./claude-markdown.js";
 import { DEFAULT_EFFORT, DEFAULT_MODEL, EFFORTS, formatDollars, MODELS, modelInfo } from "./claude-params.js";
 import { systemPrompt, toolLine, userContent } from "./claude-prompt.js";
 import { createToolRunner, TOOLS } from "./claude-tools.js";
@@ -24,6 +26,8 @@ const EFFORT_LABELS = { low: "Low", medium: "Medium", high: "High", xhigh: "Extr
 const CARRY_ON = "Carry on from where you stopped.";
 // A quote longer than this is cut, so one stray select-all doesn't fill the context.
 const QUOTE_LIMIT = 20_000;
+// How often an answer arriving is drawn again (see drawStreamed()).
+const DRAW_EVERY_MS = 50;
 const STOP_NOTES = {
   max_tokens: "Claude reached the longest answer it can give at once. Continue asks it to carry on.",
   turn_limit: `Claude used the tools ${MAX_TOOL_TURNS} times without finishing. Continue lets it carry on.`,
@@ -68,6 +72,76 @@ function errorText(error) {
   if (detail) return error.status ? `${detail} (${error.status})` : detail;
   if (error?.name === "APIConnectionError") return "Couldn't reach Anthropic through the sign-in service. Check the connection and try again.";
   return error?.message || String(error);
+}
+
+// Claude's Markdown in `element` (claude-markdown.js), built as elements with
+// every piece of text set as text.
+function showMarkdown(element, text) {
+  element.replaceChildren(...parseMarkdown(text).map(markdownBlock));
+  return element;
+}
+
+// Its headings sit under the panel's own h2: # is an h3, ## an h4, and so on.
+function markdownBlock(block) {
+  switch (block.type) {
+    case "paragraph":
+      return h("p", {}, block.children.map(markdownInline));
+    case "heading":
+      return h(`h${Math.min(block.level + 2, 6)}`, { class: "claude-heading" }, block.children.map(markdownInline));
+    case "code":
+      return h("pre", { class: "claude-code-block", dataset: block.lang ? { lang: block.lang } : null }, h("code", {}, block.text));
+    case "rule":
+      return h("hr", {});
+    case "quote":
+      return h("blockquote", { class: "claude-blockquote" }, block.children.map(markdownBlock));
+    case "list":
+      return h(
+        block.ordered ? "ol" : "ul",
+        { class: `claude-list${block.tight ? "" : " claude-list--loose"}`, start: block.ordered && block.start !== 1 ? block.start : null },
+        block.items.map((item) =>
+          h(
+            "li",
+            { class: item.task === null ? null : "claude-task" },
+            item.task === null ? null : h("input", { type: "checkbox", disabled: true, checked: item.task, "aria-label": item.task ? "Done" : "Not done" }),
+            // A tight list's paragraphs are just their text.
+            item.children.map((child) => (block.tight && child.type === "paragraph" ? h("span", {}, child.children.map(markdownInline)) : markdownBlock(child))),
+          ),
+        ),
+      );
+    case "table": {
+      const cell = (tag, content, column) => h(tag, { class: block.align[column] ? `claude-align-${block.align[column]}` : null }, content.map(markdownInline));
+      return h(
+        "div",
+        { class: "claude-table" },
+        h("table", {}, h("thead", {}, h("tr", {}, block.head.map((content, column) => cell("th", content, column)))), h("tbody", {}, block.rows.map((row) => h("tr", {}, row.map((content, column) => cell("td", content, column)))))),
+      );
+    }
+    default:
+      return null;
+  }
+}
+
+function markdownInline(node) {
+  switch (node.type) {
+    case "text":
+      return node.text;
+    case "break":
+      return h("br", {});
+    case "code":
+      return h("code", { class: "claude-code" }, node.text);
+    case "strong":
+    case "em":
+    case "del":
+      return h(node.type, {}, node.children.map(markdownInline));
+    // A link the editor won't follow (a relative path, javascript:) is its text.
+    case "link":
+      return node.href ? h("a", { href: node.href, title: node.title, target: "_blank", rel: "noopener noreferrer" }, node.children.map(markdownInline)) : h("span", {}, node.children.map(markdownInline));
+    // Images aren't loaded (the CSP allows the site's own only): a link to one.
+    case "image":
+      return node.href ? h("a", { href: node.href, target: "_blank", rel: "noopener noreferrer", class: "claude-image-link" }, `Image: ${node.alt || node.href}`) : `[Image: ${node.alt}]`;
+    default:
+      return null;
+  }
 }
 
 function snippet(text, length) {
@@ -281,9 +355,9 @@ export function createClaudePanel({ root, target, workspace, getClient, store, s
       };
     }
     if (item.type === "assistant") {
-      const thinkingText = h("p", { class: "claude-thinking-text" }, item.thinking);
+      const thinkingText = showMarkdown(h("div", { class: "claude-thinking-text claude-markdown" }), item.thinking);
       const thinking = h("details", { class: "claude-thinking", hidden: !item.thinking }, h("summary", {}, "Thinking"), thinkingText);
-      const text = h("p", { class: "claude-text" }, item.text);
+      const text = showMarkdown(h("div", { class: "claude-text claude-markdown" }), item.text);
       return { element: h("div", { class: "claude-item claude-item--assistant" }, thinking, text), thinking, thinkingText, text };
     }
     if (item.type === "tool") return { element: h("p", { class: `claude-tool${item.error ? " claude-tool--error" : ""}` }, item.line) };
@@ -314,16 +388,32 @@ export function createClaudePanel({ root, target, workspace, getClient, store, s
   }
 
   function streamed(kind, text) {
-    const near = isNearEnd();
     const nodes = liveNodes();
     if (kind === "thinking") {
       nodes.item.thinking += text;
       nodes.thinking.hidden = false;
-      nodes.thinkingText.append(text);
     } else {
       nodes.item.text += text;
-      nodes.text.append(text);
     }
+    toDraw.add(nodes);
+    drawTimer ??= setTimeout(drawStreamed, DRAW_EVERY_MS);
+  }
+
+  // A piece can change how the text before it reads (it closes a `span`, or
+  // makes a line a table), so the answer so far is shown again whole: at most
+  // every DRAW_EVERY_MS, and once more as each response ends.
+  const toDraw = new Set();
+  let drawTimer = null;
+  function drawStreamed() {
+    clearTimeout(drawTimer);
+    drawTimer = null;
+    if (!toDraw.size) return;
+    const near = isNearEnd();
+    for (const nodes of toDraw) {
+      showMarkdown(nodes.thinkingText, nodes.item.thinking);
+      showMarkdown(nodes.text, nodes.item.text);
+    }
+    toDraw.clear();
     scrollToEnd(near);
   }
 
@@ -514,6 +604,7 @@ export function createClaudePanel({ root, target, workspace, getClient, store, s
 
   // Lets the panel go again after begin(), whatever happened.
   function release() {
+    drawStreamed();
     live = null;
     running = null;
     setBusy(false);
@@ -549,6 +640,7 @@ export function createClaudePanel({ root, target, workspace, getClient, store, s
         onEvent: (event) => {
           if (event.type === "text" || event.type === "thinking") streamed(event.type, event.text);
           else if (event.type === "message") {
+            drawStreamed();
             live = null;
             dollars += event.dollars;
             unpriced += event.unpriced;
