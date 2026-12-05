@@ -45,31 +45,35 @@ function lineDiff(golden, live) {
   return out.join("\n");
 }
 
-function matchesGolden(name, live) {
+// With UPDATE_GOLDEN=1 a changed file is rewritten and named in the test's
+// output, so a variable left set in a shell can't quietly turn the check off.
+function matchesGolden(t, name, live) {
   const url = new URL(name, GOLDEN);
-  if (UPDATE) {
-    writeFileSync(url, live);
-    return;
-  }
-  let golden;
+  let golden = null;
   try {
     golden = readFileSync(url, "utf8");
   } catch {
-    assert.fail(`tests/unit/golden/${name} is missing. Create it with: UPDATE_GOLDEN=1 node --test tests/unit/claude-golden.test.mjs`);
+    if (!UPDATE) assert.fail(`tests/unit/golden/${name} is missing. Create it with: UPDATE_GOLDEN=1 node --test tests/unit/claude-golden.test.mjs`);
   }
   if (golden === live) return;
+  if (UPDATE) {
+    assert.ok(!process.env.CI, "UPDATE_GOLDEN is for a deliberate local update, never CI.");
+    writeFileSync(url, live);
+    t.diagnostic(`UPDATE_GOLDEN: rewrote tests/unit/golden/${name}; check its diff before committing.`);
+    return;
+  }
   assert.fail(
     `tests/unit/golden/${name} differs from what the editor sends ("-" golden, "+" live):\n${lineDiff(golden, live)}\n\n` +
       "If the change is intended, run UPDATE_GOLDEN=1 node --test tests/unit/claude-golden.test.mjs and commit the golden file with it.",
   );
 }
 
-test("the system prompt matches its golden copy, word for word", () => {
-  matchesGolden("claude-system-prompt.txt", `${systemPrompt({ siteAgents: SITE_AGENTS })}\n`);
+test("the system prompt matches its golden copy, word for word", (t) => {
+  matchesGolden(t, "claude-system-prompt.txt", `${systemPrompt({ siteAgents: SITE_AGENTS })}\n`);
 });
 
-test("the tool definitions, names, descriptions and input schemas included, match their golden copy", () => {
-  matchesGolden("claude-tools.json", `${JSON.stringify(TOOLS, null, 2)}\n`);
+test("the tool definitions, names, descriptions and input schemas included, match their golden copy", (t) => {
+  matchesGolden(t, "claude-tools.json", `${JSON.stringify(TOOLS, null, 2)}\n`);
 });
 
 test("the diff names each changed line, golden then live", () => {
