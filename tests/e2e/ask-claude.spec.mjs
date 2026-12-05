@@ -1030,6 +1030,61 @@ test("a file opened while Claude reads it is shown as it is, not overwritten by 
   expect(result.content).toContain(record.split("\n")[0]);
 });
 
+test("while Claude works the page scrolls and other files open to read, but nothing can be typed in or made", async ({ page }) => {
+  const fake = await createFake();
+  const anthropic = createFakeAnthropic({
+    turns: [
+      { content: [view("physics.html")], stop_reason: "tool_use" },
+      { content: [{ type: "text", text: "Read it." }], stop_reason: "end_turn" },
+    ],
+  });
+  let release;
+  await openEditor(page, fake, {
+    beforeLoad: async (page) => {
+      await routeClaude(page, anthropic);
+      release = await holdBlob(page, "physics.html");
+    },
+  });
+  const line = frame(page).locator("p", { hasText: "Pick whatever sounds a bit interesting." });
+  const home = page.locator("#page-list .file-link").filter({ has: page.locator(".file-link-label", { hasText: /^Home$/ }) });
+  await page.locator("#claude-button").click();
+  await send(page, "What's on my Physics page?");
+  // Claude waits on Physics.
+  await expect.poll(() => anthropic.requests.length).toBe(1);
+  await expect(page.locator("#app")).toHaveAttribute("data-claude", "working");
+
+  // The page scrolls under the wheel.
+  const box = await page.locator("#page-frame").boundingBox();
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.wheel(0, 600);
+  await expect.poll(() => page.locator("#page-frame").evaluate((iframe) => iframe.contentWindow.scrollY)).toBeGreaterThan(0);
+  // A block is selected but can't be typed in, and its toolbar only quotes.
+  await line.scrollIntoViewIfNeeded();
+  await line.click();
+  await page.keyboard.type(" Mine.");
+  await expect(line).not.toHaveAttribute("contenteditable", "true");
+  await expect(line).not.toContainText("Mine.");
+  await expect(page.locator(".edit-toolbar-button")).toHaveText(["Quote"]);
+  // Another file opens, to read only; nothing new can be made.
+  await page.locator("#record-list .file-link").click();
+  await expect(page.locator("#markdown-editor")).toBeVisible();
+  await expect(page.locator("#markdown-editor")).toHaveJSProperty("readOnly", true);
+  await expect(page.locator("#new-post-button")).toBeDisabled();
+  await home.click();
+  await expect(home).toHaveAttribute("aria-current", "page");
+  release();
+
+  await expect(page.locator(".claude-item--assistant .claude-text").last()).toHaveText("Read it.");
+  await expect(page.locator("#app")).toHaveAttribute("data-claude", "idle");
+  await expect(page.locator("#new-post-button")).toBeEnabled();
+  await typeAtEnd(page, line, " Mine.");
+  await page.keyboard.press("Enter");
+  await expect(line).toContainText("Mine.");
+  await page.locator("#record-list .file-link").click();
+  await expect(page.locator("#markdown-editor")).toHaveJSProperty("readOnly", false);
+  expect(anthropic.requests).toHaveLength(2);
+});
+
 test("signed out mid-request, the conversation is kept up to the last tool result", async ({ page }) => {
   const fake = await createFake();
   const signedOut = { error: { status: 401, type: "authentication_error", message: "Sign in again." } };

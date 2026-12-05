@@ -12,6 +12,9 @@
 // only typing, deleting and undo through; paste becomes plain text. Every click
 // is cancelled (links would otherwise navigate, through <base>, to the live
 // site) and reported to `onSelect` instead.
+//
+// Locked (`setLocked`, while Claude works) the page still scrolls and blocks
+// can still be selected, but none becomes contenteditable.
 
 import { renderCopy } from "./render-copy.js";
 import { snapshotFromDom } from "./dom-snapshot.js";
@@ -64,6 +67,7 @@ export function createPreview({ iframe, overlay, wrap, assetsOrigin, editorOrigi
   let toolbarFor = null;
   let pendingFocus = null;
   let changedKeys = new Set();
+  let locked = false;
 
   const frameWindow = () => iframe.contentWindow;
   const elementFor = (key) => (doc && key !== null ? doc.querySelector(`[data-edit-key="${key}"]`) : null);
@@ -98,7 +102,7 @@ export function createPreview({ iframe, overlay, wrap, assetsOrigin, editorOrigi
   }
 
   function startEditing(block, { caretAtEnd = false } = {}) {
-    if (editing === block) return;
+    if (locked || editing === block) return;
     finishEditing();
     // Words selected in another block are not this block's.
     if (lastWords && lastWords.key !== block.getAttribute("data-edit-key")) lastWords = null;
@@ -172,7 +176,7 @@ export function createPreview({ iframe, overlay, wrap, assetsOrigin, editorOrigi
           finishEditing();
           return;
         }
-        if (block) {
+        if (block && !locked) {
           startEditing(block);
           // Focus it before the click's own handling places the caret. Firefox
           // otherwise leaves focus on the frame's body when the click follows
@@ -455,6 +459,13 @@ export function createPreview({ iframe, overlay, wrap, assetsOrigin, editorOrigi
     setWidth(width) {
       wrap.dataset.width = width;
       requestAnimationFrame(placeToolbar);
+    },
+    // Locks (or unlocks) editing: the block being typed in is finished first.
+    setLocked(on) {
+      if (on) finishEditing();
+      locked = on;
+      toolbarFor = null;
+      placeToolbar();
     },
     // For tests and the mock: the live element of a key.
     elementFor,
