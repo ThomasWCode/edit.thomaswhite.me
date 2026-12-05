@@ -960,9 +960,17 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
     $("binary-view").hidden = entry.kind !== "binary";
     if (entry.kind === "page") {
       $("markdown-editor").hidden = true;
+      // The last page is hidden while saved media is read: currentPath names
+      // this one already, so a change typed into the last would reach it.
+      const media = savedMediaToRead(entry);
+      if (media.length) {
+        stageMessage(`Loading ${entry.label}…`);
+        $("frame-wrap").hidden = true;
+        await readSavedMedia(media);
+        if (currentPath !== path) return;
+        stageMessage("");
+      }
       $("frame-wrap").hidden = false;
-      await savedMediaReady(entry);
-      if (currentPath !== path) return;
       await preview.render(entry.model, { keepScroll: false });
       preview.setChangedKeys(changedKeys(entry));
     } else if (entry.kind === "binary") {
@@ -1232,21 +1240,31 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
   // ones, then binary working files, which win.
   const mediaUrls = () => new Map([...savedMediaUrls(), ...binaryUrls]);
 
-  // Reads the saved media the page, or a stylesheet it links, names (a plain
-  // search for each path in their text) before it is drawn. One that can't be
-  // read is shown as published; a sign-out shows on GitHub's next answer, as
-  // the page is drawn from wherever this is called.
-  async function savedMediaReady(page) {
+  // The saved media the page, or a stylesheet it links, names (a plain search
+  // for each path in their text) that hasn't been read yet.
+  function savedMediaToRead(page) {
     const linked = linkedPaths(page.model, target.assets);
     const texts = [page.working, ...[...heldStylesheets()].filter(([path]) => linked.has(path)).map(([, text]) => text)];
+    const unread = [];
     for (const path of flow.state.changedPaths) {
       const sha = flow.state.files.get(path);
       const mediaType = savedMediaType(path);
       if (!mediaType || !sha || binaryUrls.has(path) || savedMedia.get(path)?.sha === sha) continue;
-      if (!texts.some((text) => text.includes(path))) continue;
+      if (texts.some((text) => text.includes(path))) unread.push({ path, sha, mediaType });
+    }
+    return unread;
+  }
+
+  // Reads them before the page is drawn. One that can't be read is shown as
+  // published; a sign-out shows on GitHub's next answer, as the page is drawn
+  // from wherever this is called.
+  async function readSavedMedia(unread) {
+    for (const { path, sha, mediaType } of unread) {
       try {
         const { data } = await client.getBlobBase64(sha);
         const bytes = Uint8Array.from(atob(data), (char) => char.charCodeAt(0));
+        // Read meanwhile by another draw, whose page may show it already.
+        if (savedMedia.get(path)?.sha === sha) continue;
         if (savedMedia.has(path)) URL.revokeObjectURL(savedMedia.get(path).url);
         savedMedia.set(path, { sha, url: URL.createObjectURL(new Blob([bytes], { type: mediaType })) });
       } catch (error) {
@@ -1254,6 +1272,11 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
       }
     }
   }
+
+  // Where the page shown stays the same one (a change to it, or to a
+  // stylesheet it links): the preview is locked while Claude works, and
+  // Tom's typing is in the page being drawn.
+  const savedMediaReady = (page) => readSavedMedia(savedMediaToRead(page));
 
   const sizeText = (size) => (size >= 1024 * 1024 ? `${(size / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(size / 1024))} KB`);
 

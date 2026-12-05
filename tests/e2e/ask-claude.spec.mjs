@@ -395,7 +395,7 @@ test("an image saved but not yet published is read from edits after a reload, fo
             type: "tool_use",
             id: "toolu_3",
             name: "str_replace_based_edit_tool",
-            input: { command: "str_replace", path: "CSS/general.css", old_str: "(placeholder for CSS/general.css)", new_str: 'main { background-image: url("../Images/banner.png"); }' },
+            input: { command: "str_replace", path: "CSS/index.css", old_str: "(placeholder for CSS/index.css)", new_str: 'main { background-image: url("../Images/banner.png"); }' },
           },
         ],
         stop_reason: "tool_use",
@@ -415,7 +415,7 @@ test("an image saved but not yet published is read from edits after a reload, fo
   await row("Images/banner.png").locator("button", { hasText: "Review" }).click();
   await page.locator("#review-dialog .dialog-actions button", { hasText: "Accept" }).click();
   await row("index.html").locator("button", { hasText: "Accept" }).click();
-  await row("CSS/general.css").locator("button", { hasText: "Accept" }).click();
+  await row("CSS/index.css").locator("button", { hasText: "Accept" }).click();
   await expect(page.locator(".claude-review")).toBeHidden();
   await page.locator("#save-button").click();
   await page.locator("#save-dialog .dialog-actions .button--primary").click();
@@ -436,6 +436,29 @@ test("an image saved but not yet published is read from edits after a reload, fo
   const main = frame(page).locator("main");
   await expect.poll(() => main.evaluate((element) => element.ownerDocument.defaultView.getComputedStyle(element).backgroundImage)).toMatch(/^url\("blob:/);
   expect(reads()).toBe(before + 1);
+
+  // Opening Home from another page while its image is read (only Home and
+  // CSS/index.css, which only Home links, name it): the other page is hidden
+  // meanwhile, so nothing typed into it can reach Home.
+  await page.locator("#page-list .file-link", { hasText: "Physics & Ideas" }).first().click();
+  await frameReady(page);
+  await page.reload();
+  await frameReady(page);
+  let release;
+  const held = new Promise((resolve) => (release = resolve));
+  const blob = (url) => new URL(url).pathname.endsWith(`/git/blobs/${sha}`);
+  await page.route(blob, async (route) => {
+    await held;
+    await route.fallback();
+  });
+  await page.locator("#page-list .file-link", { hasText: "Home" }).first().click();
+  await expect(page.locator("#frame-wrap")).toBeHidden();
+  await expect(page.locator("#stage-message")).toHaveText("Loading Home…");
+  release();
+  await expect(page.locator("#frame-wrap")).toBeVisible();
+  await frameReady(page);
+  await expect(image).toHaveAttribute("src", /^blob:/);
+  await expect(page.locator("#stage-message")).toHaveText("");
 });
 
 test("Save's checks judge the site as the commit leaves it: a link to a page still waiting for review is missing", async ({ page }) => {
