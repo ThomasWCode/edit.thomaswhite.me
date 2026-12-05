@@ -130,7 +130,7 @@ export function createFileStore({ indexedDB = globalThis.indexedDB, target, tab,
             const bytes = await asBytes(record);
             if (!bytes) return false;
             await run(name, "readwrite", (store) => store.put(bytes, prefix + key));
-            return true;
+            return Boolean(await open());
           } catch {
             return false;
           }
