@@ -20,10 +20,10 @@
   "devDependencies": {
     "@anthropic-ai/sdk": "1.14.0",
     "@playwright/test": "1.65.1",
-    "entities": "8.1.0",
+    "entities": "9.0.0",
     "esbuild": "0.28.2",
     "eslint": "10.16.0",
-    "parse5": "8.0.1",
+    "parse5": "8.1.1",
     "wrangler": "4.171.0"
   }
 }
