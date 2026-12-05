@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createToolRunner, normalisePath, PAGE_MANIFEST, TOOLS, toolsFor, WEB_SEARCH, WEB_SEARCH_MAX_USES } from "../../src/claude-tools.js";
+import { GITHUB_TOOL } from "../../src/claude-github.js";
+import { conversationTools, createToolRunner, normalisePath, PAGE_MANIFEST, TOOLS, toolsFor, WEB_FETCH, WEB_FETCH_MAX_TOKENS, WEB_SEARCH, WEB_SEARCH_MAX_USES } from "../../src/claude-tools.js";
 import { targets } from "../../src/config.js";
+import { GitHubError } from "../../src/github-client.js";
 import { MediaError } from "../../src/media-flow.js";
 import { searchLines, SearchTimeout } from "../../src/search-lines.js";
 import { fileKind } from "../../src/site-files.js";
@@ -428,4 +430,94 @@ test("web search is sent only when Tom ticks it: Anthropic's server tool, called
   // A server tool takes no eager_input_streaming, and TOOLS itself is left as it was.
   assert.equal("eager_input_streaming" in WEB_SEARCH, false);
   assert.ok(!TOOLS.includes(WEB_SEARCH));
+});
+
+test("a new conversation gets the github tool always, and web search with web fetch when Tom ticks Web", () => {
+  const plain = conversationTools();
+  assert.deepEqual(plain, [...TOOLS, GITHUB_TOOL]);
+  assert.deepEqual(conversationTools({ web: false }), plain);
+  const web = conversationTools({ web: true });
+  assert.deepEqual(web, [...TOOLS, GITHUB_TOOL, WEB_SEARCH, WEB_FETCH]);
+  assert.deepEqual(WEB_FETCH, {
+    type: "web_fetch_20260318",
+    name: "web_fetch",
+    allowed_callers: ["direct"],
+    citations: { enabled: true },
+    max_content_tokens: WEB_FETCH_MAX_TOKENS,
+  });
+  // No domain list and no cap on fetches (Tom, 5 December 2026).
+  for (const key of ["allowed_domains", "blocked_domains", "max_uses"]) assert.equal(key in WEB_FETCH, false, key);
+  // A conversation stored before the tools were kept is still sent exactly what it was.
+  assert.ok(!TOOLS.includes(GITHUB_TOOL));
+  assert.deepEqual(toolsFor({ webSearch: true }), [...TOOLS, WEB_SEARCH]);
+});
+
+// A workspace whose GitHub answers from `pages` by path and query; `refuse`
+// says which reads GitHub refuses to Tom's token, and how.
+function githubSpace(pages, { refuse = () => null } = {}) {
+  const space = workspace(SITE);
+  space.reads = [];
+  space.githubGet = async (url, { anonymous = false } = {}) => {
+    space.reads.push({ url, anonymous });
+    const refusal = anonymous ? null : refuse(url);
+    if (refusal) throw refusal;
+    if (!Object.hasOwn(pages, url)) throw new GitHubError({ status: 404, code: "not_found", message: "Not Found" });
+    return { data: pages[url], next: false };
+  };
+  return space;
+}
+
+test("the github tool reads with Tom's sign-in and sends the trimmed JSON", async () => {
+  const pages = { "repos/example-org/example-project/issues/7/comments": [{ id: 1, user: { login: "someone", id: 5 }, body: "Hi.", node_id: "x" }] };
+  const space = githubSpace(pages);
+  const runTool = createToolRunner({ workspace: space, target, search });
+  const { result, effects } = await runTool(call("github", { path: "repos/example-org/example-project/issues/7/comments" }));
+  assert.equal(result.is_error, undefined);
+  assert.equal(result.content, 'GET repos/example-org/example-project/issues/7/comments\n[{"id":1,"user":"someone","body":"Hi."}]');
+  assert.deepEqual(space.reads, [{ url: "repos/example-org/example-project/issues/7/comments", anonymous: false }]);
+  assert.deepEqual(effects.privateRead, []);
+});
+
+test("a public repository GitHub refuses to Tom's token is read without it, and so on after that", async () => {
+  const path = "repos/example-org/example-project/pulls/7";
+  const space = githubSpace({ [path]: { number: 7 }, [`${path}/reviews`]: [] }, { refuse: () => new GitHubError({ status: 403, code: "http_error", message: "Resource not accessible by integration" }) });
+  const runTool = createToolRunner({ workspace: space, target, search });
+  const first = await runTool(call("github", { path }));
+  assert.match(first.result.content, /read without Tom's sign-in, as a public repository/);
+  const second = await runTool(call("github", { path: `${path}/reviews` }));
+  assert.equal(second.result.is_error, undefined);
+  assert.deepEqual(space.reads, [
+    { url: path, anonymous: false },
+    { url: path, anonymous: true },
+    { url: `${path}/reviews`, anonymous: true },
+  ]);
+});
+
+test("GitHub's refusals become errors Claude can act on; a lost sign-in is the editor's failure", async () => {
+  const run = async (refusal, path = "repos/example-org/example-project/issues/7") => {
+    const space = githubSpace({}, { refuse: () => refusal });
+    return (await createToolRunner({ workspace: space, target, search })(call("github", { path }))).result;
+  };
+  const missing = await run(new GitHubError({ status: 404, code: "not_found", message: "Not Found" }));
+  assert.equal(missing.is_error, true);
+  assert.equal(missing.content, "GitHub found nothing at repos/example-org/example-project/issues/7: it doesn't exist, or it's in a private repository the editor's GitHub App can't see.");
+  const limited = await run(new GitHubError({ status: 403, code: "rate_limited", message: "API rate limit exceeded", retryAfter: 125 }));
+  assert.equal(limited.content, "GitHub's rate limit is used up: it resets in about 3 minutes. Tell Tom rather than trying again now.");
+  const invalid = await run(new GitHubError({ status: 422, code: "unprocessable", message: "Validation Failed" }));
+  assert.equal(invalid.content, "GitHub refused repos/example-org/example-project/issues/7 (422): Validation Failed");
+  const offline = await run(new GitHubError({ status: 0, code: "network", message: "No connection to GitHub." }));
+  assert.equal(offline.content, "No connection to GitHub: try once more, or tell Tom.");
+  const signedOut = await run(new GitHubError({ status: 401, code: "unauthorized", message: "Bad credentials" }));
+  assert.match(signedOut.content, /^The editor couldn't run this: Bad credentials/);
+  const refused = (await createToolRunner({ workspace: githubSpace({}), target, search })(call("github", { path: "repos/example-org/example-project/git/refs" }))).result;
+  assert.equal(refused.is_error, true);
+  assert.match(refused.content, /isn't one of the paths this tool reads/);
+});
+
+test("a private file of the site read through GitHub is flagged, as through view", async () => {
+  const path = `repos/${target.owner}/${target.repo}/contents/docs/record.md`;
+  const space = githubSpace({ [path]: { type: "file", path: "docs/record.md", encoding: "base64", content: Buffer.from("# Record\n").toString("base64") } });
+  const { result, effects } = await createToolRunner({ workspace: space, target, search })(call("github", { path }));
+  assert.match(result.content, /# Record/);
+  assert.deepEqual(effects.privateRead, ["docs/record.md"]);
 });

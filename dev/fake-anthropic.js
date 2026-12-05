@@ -7,7 +7,7 @@
 // stop_reason, usage?, model? }, where a block is { type: "text", text,
 // citations? }, { type: "thinking", thinking }, { type: "tool_use", id, name,
 // input }, { type: "server_tool_use", id, name, input },
-// { type: "web_search_tool_result", tool_use_id, content }, or
+// { type: "web_search_tool_result" | "web_fetch_tool_result", tool_use_id, content }, or
 // { type: "fallback", from: { model }, to: { model } }.
 // A turn can also be a function of the request body, or an error:
 // { error: { status, type, message, headers? } }.
@@ -51,8 +51,8 @@ export function sseFor(message, { id = "msg_fake", model = "claude-opus-5-5" } =
     } else if (block.type === "tool_use" || block.type === "server_tool_use") {
       parts.push(event("content_block_start", { index, content_block: { type: block.type, id: block.id, name: block.name, input: {} } }));
       parts.push(event("content_block_delta", { index, delta: { type: "input_json_delta", partial_json: JSON.stringify(block.input) } }));
-    } else if (block.type === "web_search_tool_result") {
-      // Search results arrive whole, as the block's start.
+    } else if (block.type === "web_search_tool_result" || block.type === "web_fetch_tool_result") {
+      // Search and fetch results arrive whole, as the block's start.
       parts.push(event("content_block_start", { index, content_block: { type: block.type, tool_use_id: block.tool_use_id, content: block.content } }));
     } else if (block.type === "fallback") {
       // A fallback block arrives whole, as an ordinary block start.

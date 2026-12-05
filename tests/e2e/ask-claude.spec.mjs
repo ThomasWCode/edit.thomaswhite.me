@@ -64,7 +64,7 @@ test("Ask Claude changes a page with its tools, shows the cost, and keeps the co
   expect(first.headers.get("x-api-key")).toBeNull();
   expect(first.body).toMatchObject({ model: "claude-opus-5-5", output_config: { effort: "medium" }, thinking: { type: "adaptive", display: "summarized" } });
   expect(first.body.system).toMatch(/^You are editing Tom White's personal website/);
-  expect(first.body.tools.map((tool) => tool.name)).toEqual(["str_replace_based_edit_tool", "search_site", "run_checks", "view_image", "place_upload", "prepare_media"]);
+  expect(first.body.tools.map((tool) => tool.name)).toEqual(["str_replace_based_edit_tool", "search_site", "run_checks", "view_image", "place_upload", "prepare_media", "github"]);
   expect(first.body.messages).toEqual([
     { role: "user", content: [{ type: "text", text: "(Tom has index.html open in the editor.)\nMake the last line of the intro shorter." }] },
   ]);
@@ -1390,7 +1390,7 @@ test("Ask Claude shows its Markdown as elements, its text as text, over a reload
   await shown();
 });
 
-test("Web search is off until ticked, fixed for each conversation, and its searches, sources and price are shown over a reload", async ({ page }) => {
+test("Web is off until ticked, fixed for each conversation, and its searches, pages read, sources and price are shown over a reload", async ({ page }) => {
   const fake = await createFake();
   const prize = "https://example.org/prize";
   const anthropic = createFakeAnthropic({
@@ -1401,20 +1401,27 @@ test("Web search is off until ticked, fixed for each conversation, and its searc
           { type: "text", text: "I'll check." },
           { type: "server_tool_use", id: "srvtoolu_1", name: "web_search", input: { query: "physics prize" } },
           { type: "web_search_tool_result", tool_use_id: "srvtoolu_1", content: [{ type: "web_search_result", url: prize, title: "Prize page", encrypted_content: "enc", page_age: null }] },
+          { type: "server_tool_use", id: "srvtoolu_2", name: "web_fetch", input: { url: prize } },
+          {
+            type: "web_fetch_tool_result",
+            tool_use_id: "srvtoolu_2",
+            content: { type: "web_fetch_result", url: prize, content: { type: "document", source: { type: "text", media_type: "text/plain", data: "A team won." }, title: "Prize page" }, retrieved_at: "2026-12-05T12:00:00Z" },
+          },
           { type: "text", text: "It went to a team.", citations: [{ type: "web_search_result_location", url: prize, title: "Prize page", cited_text: "A team won.", encrypted_index: "idx" }] },
         ],
         stop_reason: "end_turn",
-        usage: { server_tool_use: { web_search_requests: 1 } },
+        usage: { server_tool_use: { web_search_requests: 1, web_fetch_requests: 1 } },
       },
     ],
   });
   await openEditor(page, fake, { beforeLoad: (page) => routeClaude(page, anthropic) });
   await page.locator("#claude-button").click();
-  const box = page.getByRole("checkbox", { name: "Web search" });
+  const box = page.getByRole("checkbox", { name: "Web" });
   await expect(box).not.toBeChecked();
   await send(page, "Hello.");
   await expect(page.locator(".claude-cost")).toHaveText("Opus 5.5, medium effort: $0.0008");
-  expect(anthropic.requests[0].body.tools.map((tool) => tool.name)).not.toContain("web_search");
+  // A new conversation always reads GitHub; the web only once ticked.
+  expect(anthropic.requests[0].body.tools.map((tool) => tool.name).slice(-1)).toEqual(["github"]);
   // Claude's thinking is bound to the tools, so a started conversation keeps its own.
   await expect(box).toBeDisabled();
   await expect(page.locator(".claude-setting--check")).toHaveAttribute("title", /off for this conversation.*New conversation changes it/);
@@ -1424,14 +1431,17 @@ test("Web search is off until ticked, fixed for each conversation, and its searc
   await expect(box).toBeEnabled();
   await box.check();
   await send(page, "Who won the prize?");
-  await expect(page.locator(".claude-cost").last()).toHaveText("Opus 5.5, medium effort: $0.0108, 1 web search included");
-  expect(anthropic.requests[1].body.tools.at(-1)).toEqual({ type: "web_search_20260318", name: "web_search", max_uses: 10, allowed_callers: ["direct"] });
+  await expect(page.locator(".claude-cost").last()).toHaveText("Opus 5.5, medium effort: $0.0108, 1 web search included, 1 page read");
+  expect(anthropic.requests[1].body.tools.slice(-2)).toEqual([
+    { type: "web_search_20260318", name: "web_search", max_uses: 10, allowed_callers: ["direct"] },
+    { type: "web_fetch_20260318", name: "web_fetch", allowed_callers: ["direct"], citations: { enabled: true }, max_content_tokens: 30000 },
+  ]);
 
   const shown = async () => {
     await expect(box).toBeChecked();
     await expect(box).toBeDisabled();
-    await expect(page.locator(".claude-tool")).toHaveText(["Searched the web for “physics prize”: 1 result"]);
-    // The search's line sits between the text before it and the text after it.
+    await expect(page.locator(".claude-tool")).toHaveText(["Searched the web for “physics prize”: 1 result", "Read https://example.org/prize: “Prize page”"]);
+    // The search's and fetch's lines sit between the text before them and the text after them.
     await expect(page.locator(".claude-item--assistant .claude-text").nth(-2)).toHaveText("I'll check.");
     await expect(page.locator(".claude-item--assistant .claude-text").last()).toHaveText("It went to a team.");
     await expect(page.locator(".claude-sources a")).toHaveText(["Prize page"]);
@@ -1449,4 +1459,89 @@ test("Web search is off until ticked, fixed for each conversation, and its searc
   await page.locator("#confirm-dialog .dialog-actions .button--primary").click();
   await expect(box).toBeEnabled();
   await expect(box).toBeChecked();
+});
+
+// The stored conversation without its field `field`.
+const dropStored = (page, field) =>
+  page.evaluate(
+    (field) =>
+      new Promise((resolve) => {
+        const request = globalThis.indexedDB.open("siteEditor.claude", 1);
+        request.onsuccess = () => {
+          const transaction = request.result.transaction("conversations", "readwrite");
+          const cursor = transaction.objectStore("conversations").openCursor();
+          cursor.onsuccess = () => {
+            if (!cursor.result) return;
+            const conversation = cursor.result.value;
+            delete conversation[field];
+            cursor.result.update(conversation);
+            cursor.result.continue();
+          };
+          transaction.oncomplete = () => resolve();
+        };
+      }),
+    field,
+  );
+
+test("the github tool reads GitHub as Tom, a public repository without his sign-in when GitHub refuses it, and shows each read", async ({ page }) => {
+  const fake = await createFake();
+  // As GitHub may for a repository the editor's App isn't installed on.
+  fake.settings.tokenReachesElsewhere = false;
+  const github = (id, path) => ({ type: "tool_use", id, name: "github", input: { path } });
+  const anthropic = createFakeAnthropic({
+    turns: [
+      { content: [github("toolu_g1", "repos/example-org/example-project/issues/7/comments"), github("toolu_g2", "repos/example-org/example-project/pulls/7/reviews")], stop_reason: "tool_use" },
+      { content: [github("toolu_g3", "repos/example-org/example-project/git/refs")], stop_reason: "tool_use" },
+      { content: [{ type: "text", text: "You asked for a confirmation on the delete button." }], stop_reason: "end_turn" },
+    ],
+  });
+  await openEditor(page, fake, { beforeLoad: (page) => routeClaude(page, anthropic) });
+  await page.locator("#claude-button").click();
+  await send(page, "What did I comment on example-project's pull request 7?");
+  await expect(page.locator(".claude-item--assistant .claude-text").last()).toHaveText("You asked for a confirmation on the delete button.");
+  await expect(page.locator(".claude-tool")).toHaveText([
+    "Read GitHub: repos/example-org/example-project/issues/7/comments",
+    "Read GitHub: repos/example-org/example-project/pulls/7/reviews",
+    /^Read GitHub: repos\/example-org\/example-project\/git\/refs: refused\. .*isn't one of the paths this tool reads/,
+  ]);
+  const [comments, reviews] = anthropic.requests[1].body.messages.at(-1).content;
+  expect(comments.is_error).toBeUndefined();
+  expect(comments.content).toContain("(read without Tom's sign-in, as a public repository)");
+  expect(JSON.parse(comments.content.split("\n")[1])).toEqual([
+    { id: 501, user: "ThomasWCode", body: "Checked it on a phone: the delete button needs a confirmation.", created_at: "2026-12-02T18:00:00Z", html_url: "https://github.com/example-org/example-project/pull/7#issuecomment-501" },
+  ]);
+  expect(reviews.content).toContain('"state":"COMMENTED"');
+  // Refused to the token once; after that the repository is read without it.
+  const reads = fake.requests.filter((request) => request.path.includes("example-project"));
+  expect(reads.map((request) => request.path)).toEqual([
+    "/repos/example-org/example-project/issues/7/comments",
+    "/repos/example-org/example-project/issues/7/comments",
+    "/repos/example-org/example-project/pulls/7/reviews",
+  ]);
+  // Nothing that writes, and nothing off the list, reached GitHub.
+  expect(fake.requests.filter((request) => request.path.includes("example-project") && request.method !== "GET")).toEqual([]);
+});
+
+test("a conversation stored before conversations kept their tools carries on with the tools it started with", async ({ page }) => {
+  const fake = await createFake();
+  const anthropic = createFakeAnthropic({
+    turns: [
+      { content: [{ type: "text", text: "First." }], stop_reason: "end_turn" },
+      { content: [{ type: "text", text: "Second." }], stop_reason: "end_turn" },
+    ],
+  });
+  await openEditor(page, fake, { beforeLoad: (page) => routeClaude(page, anthropic) });
+  await page.locator("#claude-button").click();
+  await page.getByRole("checkbox", { name: "Web" }).check();
+  await send(page, "Hello.");
+  await expect(page.locator(".claude-item--assistant .claude-text").last()).toHaveText("First.");
+  const started = anthropic.requests[0].body.tools.map((tool) => tool.name);
+  expect(started.slice(-3)).toEqual(["github", "web_search", "web_fetch"]);
+  // Stored as it was before this change: web search ticked, no tools kept.
+  await dropStored(page, "tools");
+  await page.reload();
+  await expect(page.locator("#claude-panel")).toBeVisible();
+  await send(page, "Again.");
+  await expect(page.locator(".claude-item--assistant .claude-text").last()).toHaveText("Second.");
+  expect(anthropic.requests[1].body.tools.map((tool) => tool.name)).toEqual([...started.slice(0, -3), "web_search"]);
 });

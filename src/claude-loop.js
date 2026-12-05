@@ -14,10 +14,10 @@ export const MAX_TOOL_TURNS = 40;
 const STOPPED_RESULT = "Tom stopped the request before this ran.";
 // Blocks the API may not accept back from before a fallback (see replayContent).
 const PRE_FALLBACK_DROPPED = new Set(["thinking", "redacted_thinking", "tool_use"]);
-const KNOWN_BLOCKS = new Set(["text", "thinking", "redacted_thinking", "tool_use", "fallback", "server_tool_use", "web_search_tool_result"]);
-// The results of server tools (claude-tools.js's WEB_SEARCH), each naming its
-// server_tool_use block by tool_use_id.
-const SERVER_RESULTS = new Set(["web_search_tool_result"]);
+const KNOWN_BLOCKS = new Set(["text", "thinking", "redacted_thinking", "tool_use", "fallback", "server_tool_use", "web_search_tool_result", "web_fetch_tool_result"]);
+// The results of server tools (claude-tools.js's WEB_SEARCH and WEB_FETCH),
+// each naming its server_tool_use block by tool_use_id.
+const SERVER_RESULTS = new Set(["web_search_tool_result", "web_fetch_tool_result"]);
 const isServerResult = (block) => SERVER_RESULTS.has(block.type);
 
 // Adds Tom's next message. After a refusal or an error the conversation
@@ -72,6 +72,7 @@ function isAbort(error, signal) {
 //   { type: "search", block, result }     each web search (its server_tool_use
 //                                         block, or null) and its results, as
 //                                         they arrive
+//   { type: "fetch", block, result }      each web fetch, the same way
 //   { type: "history", messages }         the history after each round of tools,
 //                                         which have already changed the files
 export async function runRequest({
@@ -91,9 +92,9 @@ export async function runRequest({
   let unpriced = 0;
   let toolTurns = 0;
   const done = (stopped, extra = {}) => ({ messages, stopped, dollars, unpriced, toolTurns, ...extra });
-  // Web searches asked for, by id: a search asked beside a tool call runs, and
-  // answers, in the next response.
-  const searches = new Map();
+  // Web searches and fetches asked for, by id: one asked beside a tool call
+  // runs, and answers, in the next response.
+  const serverCalls = new Map();
 
   for (;;) {
     let message;
@@ -105,8 +106,9 @@ export async function runRequest({
         else if (event.delta.type === "thinking_delta") onEvent({ type: "thinking", text: event.delta.thinking });
       });
       stream.on("contentBlock", (block) => {
-        if (block.type === "server_tool_use") searches.set(block.id, block);
-        else if (block.type === "web_search_tool_result") onEvent({ type: "search", block: searches.get(block.tool_use_id) ?? null, result: block });
+        if (block.type === "server_tool_use") serverCalls.set(block.id, block);
+        else if (block.type === "web_search_tool_result") onEvent({ type: "search", block: serverCalls.get(block.tool_use_id) ?? null, result: block });
+        else if (block.type === "web_fetch_tool_result") onEvent({ type: "fetch", block: serverCalls.get(block.tool_use_id) ?? null, result: block });
       });
       message = await stream.finalMessage();
     } catch (error) {
@@ -153,7 +155,7 @@ export async function runRequest({
         break;
       case "max_tokens": {
         // A tool call cut short can't be answered, so it is left out, as is a
-        // search cut off before its results; with no text left, nothing of
+        // search or fetch cut off before its results; with no text left, nothing of
         // the turn is kept, and Continue asks again.
         const kept = withoutUnanswered(replayContent(message.content)).filter((block) => block.type !== "tool_use");
         if (kept.some((block) => block.type === "text")) messages.push({ role: "assistant", content: kept });

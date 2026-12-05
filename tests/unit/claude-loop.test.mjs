@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { createFakeAnthropic } from "../../dev/fake-anthropic.js";
 import { createClaudeClient } from "../../src/claude-client.js";
 import { addUserTurn, replayContent, runRequest } from "../../src/claude-loop.js";
-import { createToolRunner, PAGE_MANIFEST, TOOLS, toolsFor } from "../../src/claude-tools.js";
+import { conversationTools, createToolRunner, PAGE_MANIFEST, TOOLS, toolsFor } from "../../src/claude-tools.js";
 import { targets } from "../../src/config.js";
 import { searchLines } from "../../src/search-lines.js";
 
@@ -318,4 +318,66 @@ test("before a fallback a search goes back only with its results, and a search c
   const outcome = await runRequest({ ...BASE, client, messages: prompt("Write."), runTool: async () => assert.fail("not run") });
   assert.equal(outcome.stopped, "max_tokens");
   assert.deepEqual(outcome.messages.at(-1).content.map((block) => block.id ?? block.tool_use_id ?? block.type), ["srvtoolu_d", "srvtoolu_d", "text"]);
+});
+
+// Web fetch (claude-tools.js's WEB_FETCH) arrives the same way as a search: a
+// server_tool_use block, then its web_fetch_tool_result.
+const fetchAsked = (id, url) => ({ type: "server_tool_use", id, name: "web_fetch", input: { url } });
+const fetched = (id, url) => ({
+  type: "web_fetch_tool_result",
+  tool_use_id: id,
+  content: { type: "web_fetch_result", url, content: { type: "document", source: { type: "text", media_type: "text/plain", data: `Text of ${url}` }, title: `Title of ${url}` }, retrieved_at: "2026-12-05T12:00:00Z" },
+});
+
+test("a web fetch is reported as it arrives and sent back exactly as it came", async () => {
+  const { anthropic, client } = await setup([
+    {
+      content: [fetchAsked("srvtoolu_f1", "https://example.org/page"), fetched("srvtoolu_f1", "https://example.org/page"), { type: "text", text: "Read it." }, tool("toolu_f1", { command: "view", path: "physics.html" })],
+      stop_reason: "tool_use",
+      usage: { server_tool_use: { web_fetch_requests: 1 } },
+    },
+    { content: [{ type: "text", text: "Done." }], stop_reason: "end_turn" },
+  ]);
+  const events = [];
+  const outcome = await runRequest({
+    ...BASE,
+    tools: conversationTools({ web: true }),
+    client,
+    messages: prompt("Read https://example.org/page."),
+    runTool: createToolRunner({ workspace: workspace(SITE), target: targets.preview, search }),
+    onEvent: (event) => events.push(event),
+  });
+  assert.equal(outcome.stopped, "end_turn");
+  const read = events.filter((event) => event.type === "fetch");
+  assert.equal(read.length, 1);
+  assert.deepEqual(read[0].block, fetchAsked("srvtoolu_f1", "https://example.org/page"));
+  assert.equal(read[0].result.content.url, "https://example.org/page");
+  assert.equal(events.filter((event) => event.type === "search").length, 0);
+  assert.equal(events.find((event) => event.type === "message").fetches, 1);
+  const replayed = anthropic.requests[1].body.messages[1].content;
+  assert.deepEqual(replayed.map((block) => block.type), ["server_tool_use", "web_fetch_tool_result", "text", "tool_use"]);
+  assert.equal(replayed[1].content.content.source.data, "Text of https://example.org/page");
+  assert.deepEqual(anthropic.requests[0].body.tools.map((tool) => tool.name).slice(-3), ["github", "web_search", "web_fetch"]);
+  // No fee for a fetch: Opus tokens for both turns only.
+  assert.ok(Math.abs(outcome.dollars - 2 * (100 * 4 + 20 * 20) / 1e6) < 1e-12);
+});
+
+test("before a fallback a fetch goes back only with its result, and a fetch cut off by max_tokens doesn't", async () => {
+  const fallback = { type: "fallback", from: { model: "claude-fable-5-2" }, to: { model: "claude-opus-5-5" } };
+  const content = [
+    fetchAsked("srvtoolu_fa", "https://example.org/a"),
+    fetched("srvtoolu_fa", "https://example.org/a"),
+    fetchAsked("srvtoolu_fb", "https://example.org/b"),
+    { type: "text", text: "Partial." },
+    fallback,
+    fetchAsked("srvtoolu_fc", "https://example.org/c"),
+  ];
+  assert.deepEqual(replayContent(content).map((block) => block.id ?? block.tool_use_id ?? block.type), ["srvtoolu_fa", "srvtoolu_fa", "text", "fallback", "srvtoolu_fc"]);
+
+  const { client } = await setup([
+    { content: [fetchAsked("srvtoolu_fd", "https://example.org/d"), fetched("srvtoolu_fd", "https://example.org/d"), { type: "text", text: "Part" }, fetchAsked("srvtoolu_fe", "https://example.org/e")], stop_reason: "max_tokens" },
+  ]);
+  const outcome = await runRequest({ ...BASE, client, messages: prompt("Write."), runTool: async () => assert.fail("not run") });
+  assert.equal(outcome.stopped, "max_tokens");
+  assert.deepEqual(outcome.messages.at(-1).content.map((block) => block.id ?? block.tool_use_id ?? block.type), ["srvtoolu_fd", "srvtoolu_fd", "text"]);
 });

@@ -98,12 +98,15 @@ export function responseCost(usage, model) {
     else dollars += cost;
   }
   const counted = attempts.filter((attempt) => attempt.server_tool_use);
-  const searches = (counted.length ? counted : [usage ?? {}]).reduce((sum, attempt) => sum + webSearches(attempt), 0);
-  return { dollars: dollars + searches * WEB_SEARCH_DOLLARS, unpriced, searches };
+  const counting = counted.length ? counted : [usage ?? {}];
+  const searches = counting.reduce((sum, attempt) => sum + serverRequests(attempt, "web_search_requests"), 0);
+  // Fetches cost only their pages' tokens, already in the usage: counted, not priced.
+  const fetches = counting.reduce((sum, attempt) => sum + serverRequests(attempt, "web_fetch_requests"), 0);
+  return { dollars: dollars + searches * WEB_SEARCH_DOLLARS, unpriced, searches, fetches };
 }
 
-function webSearches(usage) {
-  const count = usage.server_tool_use?.web_search_requests;
+function serverRequests(usage, name) {
+  const count = usage.server_tool_use?.[name];
   return Number.isInteger(count) && count > 0 ? count : 0;
 }
 

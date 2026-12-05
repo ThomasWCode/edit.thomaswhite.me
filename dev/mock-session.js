@@ -11,7 +11,8 @@ import { createFakeGitHub } from "./fake-github.js";
 
 // A stand-in for Claude, so Ask Claude can be tried without a model or cost:
 // it reads the open file, adds "(mock)" to a page's <title>, then says what it
-// did; with Web search ticked, it makes up a search first. Tests script their
+// did; with Web ticked, it makes up a search first, and reads the page it
+// found when the conversation has web fetch. Tests script their
 // own turns first (siteEditorMock.anthropic.script).
 function mockClaude(body) {
   const last = body.messages.at(-1);
@@ -31,12 +32,25 @@ function mockClaude(body) {
           { type: "text", text: "The mock found a page.", citations: [{ type: "web_search_result_location", url, title: "A made-up result", cited_text: "Made up.", encrypted_index: "mock" }] },
         ]
       : [];
+    // With web fetch too (a conversation that keeps its tools), it reads the page it found.
+    const fetched = search.length && body.tools.some((tool) => tool.name === "web_fetch")
+      ? [
+          { type: "server_tool_use", id: `${id}f`, name: "web_fetch", input: { url } },
+          {
+            type: "web_fetch_tool_result",
+            tool_use_id: `${id}f`,
+            content: { type: "web_fetch_result", url, content: { type: "document", source: { type: "text", media_type: "text/plain", data: "Made up." }, title: "A made-up page" }, retrieved_at: "2026-12-05T12:00:00Z" },
+          },
+        ]
+      : [];
+    const serverUse = search.length ? { web_search_requests: 1, ...(fetched.length ? { web_fetch_requests: 1 } : {}) } : null;
     return {
-      usage: search.length ? { ...usage, server_tool_use: { web_search_requests: 1 } } : usage,
+      usage: serverUse ? { ...usage, server_tool_use: serverUse } : usage,
       stop_reason: "tool_use",
       content: [
         { type: "thinking", thinking: "This is the mock: no model and no cost. It reads the open file, then changes a page's title." },
         ...search,
+        ...fetched,
         { type: "text", text: open ? `I'll read ${open} first.` : "I'll look at the file list first." },
         toolUse({ command: "view", path: open || "/" }),
       ],
