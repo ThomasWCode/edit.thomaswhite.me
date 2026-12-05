@@ -10,7 +10,10 @@
 // the baseline workflow's bot starting nothing, `mergeable` computed lazily
 // (null on the first read), and merges refused with 409 when the head moved.
 // Check and workflow runs complete after a few reads, so polling code sees
-// them progress without timers.
+// them progress without timers. A person's push to a pull request's branch
+// (and its opening) also posts the "author-check" commit status, as the site's
+// author-check.yml does, and a "/author-check fix" comment runs a stand-in for
+// its fix.
 
 const API = "https://api.github.com";
 const BOT = { name: "github-actions[bot]", email: "41898282+github-actions[bot]@users.noreply.github.com" };
@@ -70,6 +73,9 @@ export async function createFakeGitHub({
   const pulls = [];
   const checkRuns = [];
   const workflowRuns = [];
+  // Commit statuses by commit SHA, the latest first; comments on pull requests.
+  const statuses = new Map();
+  const comments = [];
   const requests = [];
   const validTokens = new Set(tokens);
   let nextId = 1;
@@ -90,6 +96,9 @@ export async function createFakeGitHub({
     // (written to media-result.json, as the site's script does).
     mediaConclusion: "success",
     mediaError: null,
+    // The author check's state on the next commits it checks: "success" or
+    // "failure" (a commit by someone else); its fix sets it back to "success".
+    authorCheck: "success",
   };
 
   function listed(run) {
@@ -224,13 +233,46 @@ export async function createFakeGitHub({
     }
   }
 
+  function postAuthorCheck(sha) {
+    const failed = settings.authorCheck === "failure";
+    const list = statuses.get(sha) || [];
+    list.unshift({
+      id: nextId++,
+      context: "author-check",
+      state: failed ? "failure" : "success",
+      description: failed ? `1 problem(s): commit ${sha.slice(0, 7)} author is "Someone Else <someone@example.com>"` : "All commit(s) and all text are clean",
+      target_url: `https://github.com/${owner}/${repo}/actions/runs/${nextId}`,
+    });
+    statuses.set(sha, list);
+  }
+
+  // The fix (ThomasWCode/author-check's fix.py): a failing head is rewritten
+  // with the same tree and force-pushed by GITHUB_TOKEN, which starts no CI;
+  // then it reports in a comment and checks again.
+  async function authorFix(pull) {
+    const head = refs.get(pull.head.ref);
+    const failing = (statuses.get(head) || [])[0]?.state === "failure";
+    settings.authorCheck = "success";
+    let sha = head;
+    if (failing) {
+      const old = commits.get(head);
+      sha = await storeCommit({ tree: old.tree, parents: old.parents, message: `${old.message}\n`, author: person });
+      refs.set(pull.head.ref, sha);
+    }
+    comments.push({ id: nextId++, number: pull.number, login: BOT.name, body: failing ? "**author-check fix**\n\n- commit author set to the allowed identity\n" : "**author-check fix**\n\n- Nothing needed fixing.\n" });
+    postAuthorCheck(sha);
+  }
+
   const openPullFor = (branch) => pulls.find((pull) => pull.state === "open" && pull.head.ref === branch);
 
   // A ref moved: a person's push to a pull request's branch starts CI; the
   // baseline workflow's GITHUB_TOKEN push does not.
   function afterPush(branch, sha, byBot) {
     const pull = openPullFor(branch);
-    if (pull && !byBot) startCi(sha, "pull_request");
+    if (pull && !byBot) {
+      startCi(sha, "pull_request");
+      postAuthorCheck(sha);
+    }
     if (branch === "main" && !byBot) startCi(sha, "push");
   }
 
@@ -445,6 +487,7 @@ export async function createFakeGitHub({
       };
       pulls.push(pull);
       startCi(pull.head.sha, "pull_request");
+      postAuthorCheck(pull.head.sha);
       return json(201, pullJson(pull));
     }],
     ["GET", /^\/pulls\/(\d+)$/, async (match) => {
@@ -548,6 +591,18 @@ export async function createFakeGitHub({
         total_count: runs.length,
         check_runs: runs.map(({ id, name, head_sha, status, conclusion, app, html_url }) => ({ id, name, head_sha, status, conclusion, app, html_url, details_url: html_url })),
       });
+    }],
+    ["GET", /^\/commits\/([0-9a-f]+)\/status$/, (match) => {
+      const list = statuses.get(match[1]) || [];
+      return json(200, { state: list.length ? list[0].state : "pending", sha: match[1], total_count: Math.min(list.length, 1), statuses: list.slice(0, 1) });
+    }],
+    ["POST", /^\/issues\/(\d+)\/comments$/, async (match, request, body) => {
+      const pull = pulls[Number(match[1]) - 1];
+      if (!pull) return error(404, "Not Found");
+      const comment = { id: nextId++, number: pull.number, login: user.login, body: body.body };
+      comments.push(comment);
+      if (pull.state === "open" && body.body.startsWith("/author-check fix")) await authorFix(pull);
+      return json(201, { id: comment.id, body: comment.body, user: { login: user.login, type: "User" } });
     }],
     ["POST", /^\/actions\/workflows\/([^/]+)\/dispatches$/, (match, request, body) => {
       const file = decodeURIComponent(match[1]);
@@ -658,6 +713,8 @@ export async function createFakeGitHub({
     },
     pulls: () => pulls.map(pullJson),
     checkRuns: (sha) => checkRuns.filter((run) => !sha || run.head_sha === sha),
+    statuses: (sha) => statuses.get(sha) || [],
+    comments: (number) => comments.filter((comment) => !number || comment.number === number),
     workflowRuns: () => workflowRuns.map(publicRun),
     // Merges a pull request as the GitHub website would (merge commit; the
     // branch stays, as delete_branch_on_merge is off on the site repositories).

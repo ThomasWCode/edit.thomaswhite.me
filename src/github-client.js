@@ -250,6 +250,16 @@ export function createGitHubClient({ target, fetch, getAccessToken, now = () => 
       return result.check_runs.filter((run) => run.app && run.app.slug === "github-actions");
     },
 
+    // Commit statuses on a commit, the latest for each context (GitHub's
+    // combined status). Needs the App's Commit statuses permission.
+    async listStatuses(sha) {
+      const result = await json("GET", `${repo}/commits/${sha}/status?per_page=100`);
+      return result.statuses;
+    },
+
+    // A comment on a pull request (its issue), such as "/author-check fix".
+    commentOnPr: (number, body) => json("POST", `${repo}/issues/${number}/comments`, { body: { body } }),
+
     // `inputs` for a workflow that takes them (Prepare media's commit).
     dispatchWorkflow: (file, ref, inputs = null) =>
       json("POST", `${repo}/actions/workflows/${encodeURIComponent(file)}/dispatches`, { body: inputs ? { ref, inputs } : { ref } }),

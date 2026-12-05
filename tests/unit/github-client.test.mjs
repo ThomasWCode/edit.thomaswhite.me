@@ -254,6 +254,17 @@ test("pull request, checks, workflow and merge calls use the target's branch nam
   assert.deepEqual(calls[6].body, { sha: "m", force: false }, "a fast-forward only, never a force");
 });
 
+test("the author check's status is read from the combined status, and its fix asked for in a comment", async () => {
+  const { client, calls } = setup([
+    json(200, { state: "failure", statuses: [{ context: "author-check", state: "failure" }] }),
+    json(201, { id: 5, body: "/author-check fix" }),
+  ]);
+  assert.deepEqual(await client.listStatuses("sha1"), [{ context: "author-check", state: "failure" }]);
+  assert.deepEqual(await client.commentOnPr(8, "/author-check fix"), { id: 5, body: "/author-check fix" });
+  assert.deepEqual(calls.map((call) => `${call.method} ${call.url.replace(REPO, "")}`), ["GET /commits/sha1/status?per_page=100", "POST /issues/8/comments"]);
+  assert.deepEqual(calls[1].body, { body: "/author-check fix" });
+});
+
 test("mergeBranch merges one branch into another with no pull request", async () => {
   const { client, calls } = setup([
     json(201, { sha: "merge-commit" }),
