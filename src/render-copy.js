@@ -103,6 +103,23 @@ function frameValue(name, value, localFiles, assetsOrigin) {
   return changed ? result + value.slice(index) : null;
 }
 
+// The site paths a page's <link>s name, as the frame resolves them: a
+// stylesheet the editor holds changes the page only if it is among them.
+export function linkedPaths(model, assetsOrigin) {
+  const paths = new Set();
+  const walk = (node) => {
+    for (const child of node.childNodes || []) {
+      if (!isElement(child) || REMOVED(child)) continue;
+      const href = child.tagName === "link" ? (child.attrs || []).find((item) => item.name === "href") : null;
+      const path = href ? sitePath(href.value, assetsOrigin) : null;
+      if (path) paths.add(path);
+      walk(child);
+    }
+  };
+  walk(model.document);
+  return paths;
+}
+
 // ---- A stylesheet shown from the editor's copy ----
 //
 // The preview loads such a stylesheet from a blob: URL, which has no folder

@@ -43,7 +43,7 @@ import { attribute, blockText, buildPageModel, collapse, EDITOR_DRAFT_KINDS, pag
 import { createPreview } from "./preview.js";
 import { createMediaFlow, MediaError } from "./media-flow.js";
 import { BusyError, createPublishFlow, SaveConflictError } from "./publish-flow.js";
-import { styleForFrame } from "./render-copy.js";
+import { linkedPaths, styleForFrame } from "./render-copy.js";
 import { fallbackLabel, fileKind, isPublishedHtml, labelFromTitle, liveUrl, markdownFiles, movesBaselines, readOnlyReason, sortPages } from "./site-files.js";
 import { addAfter, removalInfo, removeBlock } from "./structure.js";
 import { viewableImage } from "./upload-media.js";
@@ -1175,11 +1175,13 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
     }
   }
 
-  // After a stylesheet changes, the open page shows it.
+  // After a stylesheet changes, the open page shows it, if it links it: a
+  // redraw waits for the page's images, and Claude's next step for it.
   async function restyleShownPage(entry) {
     if (!isStylesheet(entry.path)) return;
     const shown = current();
-    if (shown && shown !== entry && shown.kind === "page" && shown.status === "ready") await preview.render(shown.model);
+    if (!shown || shown === entry || shown.kind !== "page" || shown.status !== "ready") return;
+    if (linkedPaths(shown.model, target.assets).has(entry.path)) await preview.render(shown.model);
   }
 
   const sizeText = (size) => (size >= 1024 * 1024 ? `${(size / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(size / 1024))} KB`);

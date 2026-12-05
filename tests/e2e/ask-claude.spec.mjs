@@ -251,7 +251,7 @@ test("Claude's changes are reviewed: a page accepted and saved as Tom's edit, a 
   await expect(page.locator("#record-list .file-badge")).toHaveCount(0);
 });
 
-test("the preview shows a stylesheet Claude changed from its working copy: over a reload, until Reject, and once saved until published", async ({ page }) => {
+test("the preview shows a stylesheet Claude changed from its working copy: over a reload, until Reject, and once saved, read from edits after a reload", async ({ page }) => {
   const fake = await createFake();
   const placeholder = "(placeholder for CSS/general.css)";
   const rule = 'main { outline: 7px solid rgb(1, 2, 3); background-image: url("/Images/apple-day.png"); }';
@@ -312,6 +312,27 @@ test("the preview shows a stylesheet Claude changed from its working copy: over 
   await styled();
   expect(read()).toBeGreaterThan(before);
   await expect(page.locator(".claude-review")).toBeHidden();
+});
+
+test("a stylesheet Claude changed that the open page doesn't link leaves the page as drawn", async ({ page }) => {
+  const fake = await createFake();
+  const anthropic = createFakeAnthropic({
+    turns: [
+      {
+        content: [{ type: "tool_use", id: "toolu_1", name: "str_replace_based_edit_tool", input: { command: "str_replace", path: "CSS/blog.css", old_str: "(placeholder for CSS/blog.css)", new_str: "main { outline: 7px solid rgb(1, 2, 3); }" } }],
+        stop_reason: "tool_use",
+      },
+      { content: [{ type: "text", text: "Outlined the blog." }], stop_reason: "end_turn" },
+    ],
+  });
+  await openEditor(page, fake, { beforeLoad: (page) => routeClaude(page, anthropic) });
+  // A mark on the frame's document, which a redraw would replace.
+  await frame(page).locator("body").evaluate((body) => body.setAttribute("data-test-drawn", "once"));
+  await page.locator("#claude-button").click();
+  await send(page, "Outline the blog.");
+  await expect(page.locator(".claude-item--assistant .claude-text").last()).toHaveText("Outlined the blog.");
+  await expect(page.locator(".claude-review h3")).toHaveText("Claude's changes (1 file)");
+  await expect(frame(page).locator("body")).toHaveAttribute("data-test-drawn", "once");
 });
 
 test("Save's checks judge the site as the commit leaves it: a link to a page still waiting for review is missing", async ({ page }) => {
