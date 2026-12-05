@@ -64,6 +64,7 @@ Planned on 4 December 2026 with Tom; being built in stages (see "Status"). When 
   - **More paths:** `pulls/comments` (every review comment in a repository) joins the list, beside `issues/comments`, so "my most recent comment" can be found without knowing the pull request.
   - **The loop's event** for a fetch is `fetch`, beside `search`, not one server-tool event: the search tests and the panel's code stay as they were.
   - **A path with a space is refused,** with `%`, so a file whose name has a space can't be read through `github`; the site has none.
+- 5 December 2026: the live check with Tom, on the deployed editor (`setup.md`, the table). His Namesake #903 question was answered from four `github` reads, all with his token, and the comments matched GitHub's. So the App's user token reads a public repository the App isn't installed on; the anonymous fallback stays for a 404 or a 403 all the same. The check of a conversation from before the merge couldn't be run live (Tom's had been replaced by New conversation); the browser test that continues one without stored tools covers it.
 
 ## What Tom asked for
 
