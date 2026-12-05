@@ -382,6 +382,62 @@ test("a stylesheet Claude changed shows an image it placed from the image's byte
   await expect.poll(shownWidth).toBe(24);
 });
 
+test("an image saved but not yet published is read from edits after a reload, for the page and the stylesheets that name it", async ({ page }) => {
+  const fake = await createFake();
+  const figure = '<img src="/Images/banner.png" alt="A banner" width="24" height="24">';
+  const anthropic = createFakeAnthropic({
+    turns: [
+      {
+        content: [
+          { type: "tool_use", id: "toolu_1", name: "place_upload", input: { upload: "u1", path: "Images/banner.png" } },
+          { type: "tool_use", id: "toolu_2", name: "str_replace_based_edit_tool", input: { command: "str_replace", path: "index.html", old_str: LINE, new_str: `${LINE}\n${figure}` } },
+          {
+            type: "tool_use",
+            id: "toolu_3",
+            name: "str_replace_based_edit_tool",
+            input: { command: "str_replace", path: "CSS/general.css", old_str: "(placeholder for CSS/general.css)", new_str: 'main { background-image: url("../Images/banner.png"); }' },
+          },
+        ],
+        stop_reason: "tool_use",
+      },
+      { content: [{ type: "text", text: "The banner is in the page and behind it." }], stop_reason: "end_turn" },
+    ],
+  });
+  await openEditor(page, fake, { beforeLoad: (page) => routeClaude(page, anthropic) });
+  const png = await squarePng(page, 24);
+  await page.locator("#claude-button").click();
+  await page.locator(".claude-picker").setInputFiles({ name: "banner.png", mimeType: "image/png", buffer: png });
+  await send(page, "Put this in the page and behind it.");
+  await expect(page.locator(".claude-item--assistant .claude-text").last()).toHaveText("The banner is in the page and behind it.");
+
+  // Accepted and saved: on edits, not on the site until Publish.
+  const row = (path) => page.locator(".claude-review-file").filter({ has: page.locator(`.claude-review-name[title="${path}"]`) });
+  await row("Images/banner.png").locator("button", { hasText: "Review" }).click();
+  await page.locator("#review-dialog .dialog-actions button", { hasText: "Accept" }).click();
+  await row("index.html").locator("button", { hasText: "Accept" }).click();
+  await row("CSS/general.css").locator("button", { hasText: "Accept" }).click();
+  await expect(page.locator(".claude-review")).toBeHidden();
+  await page.locator("#save-button").click();
+  await page.locator("#save-dialog .dialog-actions .button--primary").click();
+  await expect(page.locator("#save-dialog")).toBeHidden();
+  await expect(page.locator("#save-button")).toHaveText("Save");
+  await expect(page.locator("#status-line")).not.toHaveText("Working on GitHub…");
+  expect(Buffer.from(fake.fileAt("edits", "Images/banner.png"))).toEqual(png);
+
+  // After a reload the tab no longer has its bytes: they are read from edits by the blob's SHA.
+  const sha = await gitBlobSha(png);
+  const reads = () => fake.requests.filter((request) => request.method === "GET" && request.path === `/git/blobs/${sha}`).length;
+  const before = reads();
+  await page.reload();
+  await frameReady(page);
+  const image = frame(page).locator('img[alt="A banner"]');
+  await expect(image).toHaveAttribute("src", /^blob:/);
+  await expect.poll(() => image.evaluate((element) => element.naturalWidth)).toBe(24);
+  const main = frame(page).locator("main");
+  await expect.poll(() => main.evaluate((element) => element.ownerDocument.defaultView.getComputedStyle(element).backgroundImage)).toMatch(/^url\("blob:/);
+  expect(reads()).toBe(before + 1);
+});
+
 test("Save's checks judge the site as the commit leaves it: a link to a page still waiting for review is missing", async ({ page }) => {
   const fake = await createFake();
   const edit = (id, input) => ({ type: "tool_use", id, name: "str_replace_based_edit_tool", input });
