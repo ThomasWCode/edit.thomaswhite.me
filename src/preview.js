@@ -12,6 +12,9 @@
 // only typing, deleting and undo through; paste becomes plain text. Every click
 // is cancelled (links would otherwise navigate, through <base>, to the live
 // site) and reported to `onSelect` instead.
+//
+// Locked (`setLocked`, while Claude works) the page still scrolls and blocks
+// can still be selected, but none becomes contenteditable.
 
 import { renderCopy } from "./render-copy.js";
 import { snapshotFromDom } from "./dom-snapshot.js";
@@ -64,6 +67,7 @@ export function createPreview({ iframe, overlay, wrap, assetsOrigin, editorOrigi
   let toolbarFor = null;
   let pendingFocus = null;
   let changedKeys = new Set();
+  let locked = false;
 
   const frameWindow = () => iframe.contentWindow;
   const elementFor = (key) => (doc && key !== null ? doc.querySelector(`[data-edit-key="${key}"]`) : null);
@@ -98,7 +102,7 @@ export function createPreview({ iframe, overlay, wrap, assetsOrigin, editorOrigi
   }
 
   function startEditing(block, { caretAtEnd = false } = {}) {
-    if (editing === block) return;
+    if (locked || editing === block) return;
     finishEditing();
     // Words selected in another block are not this block's.
     if (lastWords && lastWords.key !== block.getAttribute("data-edit-key")) lastWords = null;
@@ -139,15 +143,22 @@ export function createPreview({ iframe, overlay, wrap, assetsOrigin, editorOrigi
     const options = { capture: true };
     // The last words selected in the block being edited, kept for the panel's
     // draft buttons (clicking one moves focus out of the frame but leaves the
-    // frame's selection alone). A caret placed in the block drops them.
+    // frame's selection alone). A caret placed in the block drops them. While
+    // locked no block is being edited: words selected within any one block
+    // count, and a selection outside one drops them.
     doc.addEventListener("selectionchange", () => {
       const selection = doc.getSelection();
-      if (!editing || !selection || !editing.contains(selection.anchorNode) || !editing.contains(selection.focusNode)) return;
+      const anchor = selection && selection.anchorNode;
+      const block = editing || (locked && anchor ? closestWithRole(anchor.nodeType === 1 ? anchor : anchor.parentElement, "block") : null);
+      if (!block || !block.contains(selection.anchorNode) || !block.contains(selection.focusNode)) {
+        if (locked) lastWords = null;
+        return;
+      }
       if (selection.isCollapsed) {
         lastWords = null;
         return;
       }
-      const walker = doc.createTreeWalker(editing, NodeFilter.SHOW_TEXT);
+      const walker = doc.createTreeWalker(block, NodeFilter.SHOW_TEXT);
       const range = selection.getRangeAt(0);
       let offset = 0;
       let start = null;
@@ -158,7 +169,7 @@ export function createPreview({ iframe, overlay, wrap, assetsOrigin, editorOrigi
         offset += node.data.length;
       }
       if (start !== null && end !== null && end > start) {
-        lastWords = { key: editing.getAttribute("data-edit-key"), start, end, text: selection.toString() };
+        lastWords = { key: block.getAttribute("data-edit-key"), start, end, text: selection.toString() };
       }
     });
     doc.addEventListener(
@@ -172,7 +183,7 @@ export function createPreview({ iframe, overlay, wrap, assetsOrigin, editorOrigi
           finishEditing();
           return;
         }
-        if (block) {
+        if (block && !locked) {
           startEditing(block);
           // Focus it before the click's own handling places the caret. Firefox
           // otherwise leaves focus on the frame's body when the click follows
@@ -455,6 +466,13 @@ export function createPreview({ iframe, overlay, wrap, assetsOrigin, editorOrigi
     setWidth(width) {
       wrap.dataset.width = width;
       requestAnimationFrame(placeToolbar);
+    },
+    // Locks (or unlocks) editing: the block being typed in is finished first.
+    setLocked(on) {
+      if (on) finishEditing();
+      locked = on;
+      toolbarFor = null;
+      placeToolbar();
     },
     // For tests and the mock: the live element of a key.
     elementFor,

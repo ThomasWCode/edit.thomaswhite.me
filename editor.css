@@ -1019,7 +1019,8 @@ textarea.claude-input {
   margin: 0;
 }
 
-/* While Claude works, the page and the file can't be edited (app.js sets them inert). */
+/* While Claude works, the page and the file can be read and scrolled but not edited
+   (app.js locks the preview and makes the text box read-only). */
 .app[data-claude="working"] .stage-body {
   opacity: 0.8;
   cursor: progress;

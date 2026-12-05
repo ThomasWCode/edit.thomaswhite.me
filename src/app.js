@@ -861,9 +861,11 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
   function toolbarActions(key) {
     const entry = current();
     if (!entry || !entry.model) return [];
-    // Quoting works on read-only pages and locked blocks too: Claude can read them.
+    // Quoting works on read-only pages and locked blocks too: Claude can read
+    // them. While Claude works it is the only action: a quote waits for the
+    // next message.
     const quote = claudePanel && claudePanel.isOpen ? [{ label: "Quote", title: "Quote this in your next message to Claude (the words selected in it, or the whole block)", run: () => quoteBlock(key) }] : [];
-    if (entry.model.readOnly) return quote;
+    if (entry.model.readOnly || claudeBusy) return quote;
     const block = entry.model.blockByKey.get(key);
     if (!block || block.lock) return quote;
     const actions = [];
@@ -967,7 +969,7 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
       const editor = $("markdown-editor");
       editor.hidden = false;
       showText(entry);
-      editor.readOnly = false;
+      editor.readOnly = textReadOnly();
     }
     renderPanel();
     renderTopbar();
@@ -983,6 +985,12 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
   function showText(entry) {
     $("markdown-editor").value = entry.working;
     textShown = entry.path;
+  }
+
+  // The text box can't be typed in while Claude works, nor for a file no
+  // longer on GitHub (its text is there to copy from).
+  function textReadOnly() {
+    return claudeBusy || current()?.status === "gone";
   }
 
   // The text box (Markdown and other text files) into its file.
@@ -2267,15 +2275,19 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
 
   // While Claude works, the page, the file being edited and the selection
   // panel can't be changed: Claude reads a file and changes it in two steps,
-  // and typing in between would be overwritten.
+  // and typing in between would be overwritten. The page and the file stay
+  // read-only rather than inert, so they still scroll, and other files can
+  // still be opened to read.
   function setClaudeBusy(on) {
     if (on) {
       preview.finishEditing();
       syncMarkdown();
     }
     claudeBusy = on;
-    $("stage-body").inert = on;
+    preview.setLocked(on);
+    $("markdown-editor").readOnly = textReadOnly();
     $("panel").inert = on;
+    $("new-post-button").disabled = on;
     $("app").dataset.claude = on ? "working" : "idle";
     renderTopbar();
     renderClaudeReview();
@@ -3005,7 +3017,14 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
     preview.select({ kind, key });
   }
 
+  // A new file while Claude works could take a path Claude is about to
+  // create: the button is disabled then, and this checks again after each wait.
   async function newPost() {
+    const claudeWorking = () => {
+      if (claudeBusy) toast("Claude is working. Make a new post source when it has finished, or press Stop.", "warning");
+      return claudeBusy;
+    };
+    if (claudeWorking()) return;
     syncMarkdown();
     const title = await promptText($("confirm-dialog"), {
       title: "New post source",
@@ -3016,6 +3035,7 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
     if (!title) return;
     const record = entries.get(target.markdown.record);
     if (record) await ensureLoaded(record);
+    if (claudeWorking()) return;
     let created;
     try {
       created = newPostSource({
