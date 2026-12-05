@@ -120,6 +120,23 @@ test("the keyboard reaches a block with Tab and types at its end", async ({ page
   await expect(page.locator("#save-button")).toHaveText("Save (1)");
 });
 
+test("the preview asks the site for its styles and pictures, never the editor's own origin", async ({ page, baseURL }) => {
+  const fake = await createFake();
+  const editorPaths = /^\/(index\.html|editor\.css|frame\.css|favicon\.(ico|png)|src\/.+|vendor\/.+)?$/;
+  const strays = [];
+  const site = [];
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (url.origin === baseURL && !editorPaths.test(url.pathname)) strays.push(url.pathname);
+    if (url.origin === "https://new.thomaswhite.me") site.push(url.pathname);
+  });
+  await openEditor(page, fake);
+  // Programming has pictures in srcset, which Firefox preloads too.
+  await openPage(page, "Programming");
+  expect(site).toContain("/CSS/general.css");
+  expect(strays).toEqual([]);
+});
+
 test("a draft note's Done removes only its draft markers", async ({ page }) => {
   const fake = await createFake();
   await openEditor(page, fake);
