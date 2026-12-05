@@ -1242,17 +1242,39 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
   // ones, then binary working files, which win.
   const mediaUrls = () => new Map([...savedMediaUrls(), ...binaryUrls]);
 
-  // The saved media the page, or a stylesheet it links, names (a plain search
-  // for each path in their text) that hasn't been read yet.
-  function savedMediaToRead(page) {
+  // The text a page is drawn from: its source and the held stylesheets it links.
+  function drawnTexts(page) {
     const linked = linkedPaths(page.model, target.assets);
-    const texts = [page.working, ...[...heldStylesheets()].filter(([path]) => linked.has(path)).map(([, text]) => text)];
+    return [page.working, ...[...heldStylesheets()].filter(([path]) => linked.has(path)).map(([, text]) => text)];
+  }
+
+  // Whether that text may name the file at `path`: a plain search for its
+  // name, as written or percent-encoded, since an address in a stylesheet
+  // can be relative to its folder, where an address's last part can start
+  // (after a "/", a quote, "(", "=" or a space), so tedx-talk.png isn't
+  // talk.png. A name two folders share reads a file too many, never one too
+  // few.
+  function mayName(texts, path) {
+    const name = path.split("/").pop();
+    const startsPart = (text, index) => index === 0 || /[/"'(=\s]/.test(text[index - 1]);
+    return texts.some((text) =>
+      [name, encodeURI(name)].some((form) => {
+        for (let index = text.indexOf(form); index >= 0; index = text.indexOf(form, index + 1)) if (startsPart(text, index)) return true;
+        return false;
+      }),
+    );
+  }
+
+  // The saved media the page, or a stylesheet it links, may name that hasn't
+  // been read yet.
+  function savedMediaToRead(page) {
+    const texts = drawnTexts(page);
     const unread = [];
     for (const path of flow.state.changedPaths) {
       const sha = flow.state.files.get(path);
       const mediaType = savedMediaType(path);
       if (!mediaType || !sha || binaryUrls.has(path) || savedMedia.get(path)?.sha === sha) continue;
-      if (texts.some((text) => text.includes(path))) unread.push({ path, sha, mediaType });
+      if (mayName(texts, path)) unread.push({ path, sha, mediaType });
     }
     return unread;
   }
@@ -1413,9 +1435,8 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
     const placed = results.filter(({ status }) => status === "placed").map(({ path }) => path);
     const shown = current();
     if (placed.length && shown && shown.kind === "page" && shown.status === "ready") {
-      const linked = linkedPaths(shown.model, target.assets);
-      const texts = [shown.working, ...[...heldStylesheets()].filter(([path]) => linked.has(path)).map(([, text]) => text)];
-      if (placed.some((path) => texts.some((text) => text.includes(path)))) await preview.render(shown.model);
+      const texts = drawnTexts(shown);
+      if (placed.some((path) => mayName(texts, path))) await preview.render(shown.model);
     }
     return { outputs: results, url };
   }

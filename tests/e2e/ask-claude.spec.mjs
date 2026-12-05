@@ -461,6 +461,32 @@ test("an image saved but not yet published is read from edits after a reload, fo
   await expect(page.locator("#stage-message")).toHaveText("");
 });
 
+// The edits branch, made from main as the editor's first Save makes it.
+const makeEdits = (fake) =>
+  fake.fetch(`https://api.github.com/repos/${TARGET.owner}/${TARGET.repo}/git/refs`, {
+    method: "POST",
+    headers: { Authorization: "Bearer ghu_test", "Content-Type": "application/json" },
+    body: JSON.stringify({ ref: "refs/heads/edits", sha: fake.head("main") }),
+  });
+
+test("saved media is found by its name: from a stylesheet's own folder, and percent-encoded", async ({ page }) => {
+  const fake = await createFake();
+  await openEditor(page, fake);
+  await makeEdits(fake);
+  const figure = '<img src="/Images/my%20photo.png" alt="Mine" width="24" height="24">';
+  await fake.commitAs("edits", {
+    "Images/my photo.png": "pixels one",
+    "CSS/hero.png": "pixels two",
+    "index.html": fake.fileAt("main", "index.html").replace(LINE, `${LINE}\n${figure}`),
+    "CSS/index.css": "main { background-image: url(hero.png); }\n",
+  });
+  await page.reload();
+  await frameReady(page);
+  await expect(frame(page).locator('img[alt="Mine"]')).toHaveAttribute("src", /^blob:/);
+  const main = frame(page).locator("main");
+  await expect.poll(() => main.evaluate((element) => element.ownerDocument.defaultView.getComputedStyle(element).backgroundImage)).toMatch(/^url\("blob:/);
+});
+
 test("a page Claude changed to name saved media isn't drawn over another page Tom opened while the media was read", async ({ page }) => {
   const fake = await createFake();
   const figure = '<img src="/Images/later.png" alt="Later" width="24" height="24">';
@@ -472,11 +498,7 @@ test("a page Claude changed to name saved media isn't drawn over another page To
   });
   await openEditor(page, fake, { beforeLoad: (page) => routeClaude(page, anthropic) });
   // Saved on edits from another device, not yet published, and named by no page yet.
-  await fake.fetch(`https://api.github.com/repos/${TARGET.owner}/${TARGET.repo}/git/refs`, {
-    method: "POST",
-    headers: { Authorization: "Bearer ghu_test", "Content-Type": "application/json" },
-    body: JSON.stringify({ ref: "refs/heads/edits", sha: fake.head("main") }),
-  });
+  await makeEdits(fake);
   await fake.commitAs("edits", { "Images/later.png": "pixels" });
   await page.reload();
   await frameReady(page);
