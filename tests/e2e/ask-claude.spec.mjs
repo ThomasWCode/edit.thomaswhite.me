@@ -109,7 +109,9 @@ test("past the undo limit, undoing every step left can't end a review: the state
   await openEditor(page, fake, { beforeLoad: (page) => routeClaude(page, anthropic) });
   await page.locator("#claude-button").click();
   await send(page, "Add some excitement.");
-  await expect(page.locator(".claude-item--assistant .claude-text").last()).toHaveText("Done.");
+  // Each change renders the preview again and waits for it to load: 51 take
+  // about 9 seconds in Firefox, too close to the usual 10.
+  await expect(page.locator(".claude-item--assistant .claude-text").last()).toHaveText("Done.", { timeout: 30_000 });
   await expect(page.locator(".claude-review h3")).toHaveText("Claude's changes (1 file)");
 
   for (let step = 0; step < 50; step += 1) await page.locator("#undo-button").click();
@@ -459,6 +461,38 @@ test("a placed file outlives a reload, Reject removes its bytes, and New convers
   await expect.poll(() => fileStoreKeys(page, "uploads")).toEqual([]);
 });
 
+test("where IndexedDB refuses a Blob (as WebKit can), an upload and a placed file are kept as bytes and outlive a reload", async ({ page }) => {
+  const fake = await createFake();
+  const anthropic = createFakeAnthropic({
+    turns: [
+      { content: [{ type: "tool_use", id: "toolu_1", name: "place_upload", input: { upload: "u1", path: "Images/notes.png" } }], stop_reason: "tool_use" },
+      { content: [{ type: "text", text: "Placed it." }], stop_reason: "end_turn" },
+    ],
+  });
+  // WebKit's refusal, in every engine.
+  await page.addInitScript(() => {
+    const put = globalThis.IDBObjectStore.prototype.put;
+    globalThis.IDBObjectStore.prototype.put = function (value, key) {
+      if (value?.blob instanceof globalThis.Blob) throw new globalThis.DOMException("Error preparing Blob/File data to be stored in object store", "UnknownError");
+      return put.call(this, value, key);
+    };
+  });
+  await openEditor(page, fake, { beforeLoad: (page) => routeClaude(page, anthropic) });
+  await page.locator("#claude-button").click();
+  await page.locator(".claude-picker").setInputFiles({ name: "notes.png", mimeType: "image/png", buffer: await squarePng(page, 20) });
+  await send(page, "Place this as Images/notes.png.");
+  await expect(page.locator(".claude-item--assistant .claude-text").last()).toHaveText("Placed it.");
+  expect(await fileStoreKeys(page, "uploads")).toHaveLength(1);
+  expect(await fileStoreKeys(page, "working")).toEqual([expect.stringMatching(/:Images\/notes\.png$/)]);
+
+  // Over a reload its bytes come back as the picture.
+  await page.reload();
+  await expect(page.locator(".claude-review h3")).toHaveText("Claude's changes (1 file)");
+  await page.locator("#other-list .file-link").click();
+  await expect(page.locator("#binary-view")).toContainText("Images/notes.png: image/png");
+  await expect.poll(() => page.locator("#binary-view .binary-media").evaluate((element) => element.naturalWidth)).toBe(20);
+});
+
 // A square PNG of `size` pixels, drawn by the browser.
 const squarePng = async (page, size) =>
   Buffer.from(
@@ -750,6 +784,9 @@ test("a pasted picture is attached, but text copied with a picture of it (as Wor
         if (text) data.setData("text/plain", text);
         data.items.add(new globalThis.File([new Uint8Array(png)], "image.png", { type: "image/png" }));
         const event = new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true });
+        // Firefox's constructor copies only the strings of `clipboardData`,
+        // never its files, so the event is given the DataTransfer itself.
+        Object.defineProperty(event, "clipboardData", { value: data });
         input.dispatchEvent(event);
         return !event.defaultPrevented;
       },
