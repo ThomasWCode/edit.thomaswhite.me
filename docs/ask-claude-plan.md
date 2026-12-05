@@ -57,6 +57,7 @@ Planned on 4 December 2026 with Tom; being built in stages (see "Status"). When 
   - **Sources are listed under each answer** that cites the web, as Anthropic's terms ask of answers built on its search.
   - **No web fetch:** Tom asked for search. Fetching a page Claude found would add a second way out for private text.
   - **The box is set per conversation, not per request:** Claude's thinking blocks are bound to the tools they were made with, so a request with web search added or taken away mid-conversation is refused with a 400 (checked live). The box locks once a conversation starts; New conversation changes it.
+- 5 December 2026: Tom asked for Claude to read GitHub and other pages more thoroughly than search snippets allow. Planned, not built, in [`ask-claude-github-plan.md`](ask-claude-github-plan.md): a read-only `github` tool in the browser with Tom's token, Anthropic's web fetch under the Web box (no domain limits), and each conversation keeping the tools it started with.
 
 ## What Tom asked for
 
