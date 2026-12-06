@@ -8,7 +8,7 @@
     />
     <meta name="robots" content="noindex, nofollow" />
     <meta name="referrer" content="no-referrer" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content" />
     <title>Site editor</title>
     <link rel="icon" type="image/x-icon" href="/favicon.ico" />
     <link rel="icon" type="image/png" href="/favicon.png" />
@@ -110,6 +110,16 @@
         <aside class="panel claude-panel" id="claude-panel" aria-label="Ask Claude" hidden></aside>
         <aside class="panel notes-panel" id="notes-panel" aria-label="Notes" hidden></aside>
       </div>
+
+      <nav class="viewbar" id="viewbar" aria-label="Views">
+        <button type="button" class="viewbar-tab" id="view-page" aria-pressed="true">Page</button>
+        <button type="button" class="viewbar-tab" id="view-selection" aria-pressed="false" aria-controls="panel">Selection</button>
+        <button type="button" class="viewbar-tab" id="view-claude" aria-pressed="false" aria-controls="claude-panel" hidden>
+          <span>Claude</span>
+          <span class="viewbar-count" id="view-claude-count" hidden></span>
+        </button>
+        <button type="button" class="viewbar-tab" id="view-notes" aria-pressed="false" aria-controls="notes-panel" hidden>Notes</button>
+      </nav>
     </div>
 
     <dialog class="dialog dialog--wide" id="save-dialog" aria-labelledby="save-dialog-title"></dialog>

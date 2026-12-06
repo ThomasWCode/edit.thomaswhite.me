@@ -2327,8 +2327,9 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
     if (text) box.append(h("p", { class: tone === "info" ? "notice" : `notice notice--${tone}` }, text));
   }
 
+  // `action`: { label, run }, a button after the words; it stays up longer.
   let toastTimer = null;
-  function toast(text, tone = "info") {
+  function toast(text, tone = "info", action = null) {
     let element = $("toast");
     if (!element) {
       element = h("div", { id: "toast", class: "toast", role: "status", "aria-live": "polite" });
@@ -2336,11 +2337,20 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
     }
     element.className = `toast toast--${tone}`;
     element.textContent = text;
+    if (action) {
+      element.append(
+        " ",
+        button(action.label, () => {
+          element.hidden = true;
+          action.run();
+        }, { small: true }),
+      );
+    }
     element.hidden = false;
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => {
       element.hidden = true;
-    }, tone === "error" ? 12_000 : 5_000);
+    }, tone === "error" ? 12_000 : action ? 10_000 : 5_000);
   }
 
   function showRejected(error) {
@@ -2465,8 +2475,10 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
         // A convenience only.
       }
       preview.refreshToolbar();
+      renderViewbar();
     });
     toggle.hidden = false;
+    $("view-claude").hidden = false;
     // With the side panel folded away, Ask Claude shows it with Claude in it,
     // open already or not.
     toggle.onclick = () => {
@@ -2508,8 +2520,10 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
       } catch {
         // A convenience only.
       }
+      renderViewbar();
     });
     toggle.hidden = false;
+    $("view-notes").hidden = false;
     // With the side panel folded away, Notes shows it with the notes in it.
     toggle.onclick = () => {
       if (!unfoldSide() || !notesPanel.isOpen) notesPanel.toggle();
@@ -2533,6 +2547,7 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
     if (on) {
       preview.finishEditing();
       syncMarkdown();
+      claudeBefore = new Map([...entries.values()].map((entry) => [entry.path, entry.working]));
     }
     claudeBusy = on;
     preview.setLocked(on);
@@ -2542,6 +2557,37 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
     $("app").dataset.claude = on ? "working" : "idle";
     renderTopbar();
     renderClaudeReview();
+    if (!on) announceClaudeChanges();
+  }
+
+  // Each file as it was when Claude's request began, to tell what the request
+  // changed once it ends.
+  let claudeBefore = null;
+
+  // A request that ended having changed files, with Ask Claude out of sight
+  // (the page's view on a phone, Notes in its place, the side panel folded):
+  // a toast names them and leads to the review. In sight, its own list of
+  // changes says so.
+  function announceClaudeChanges() {
+    const before = claudeBefore;
+    claudeBefore = null;
+    if (!before || $("claude-panel").offsetParent !== null) return;
+    const changed = claudePending().filter((entry) => !before.has(entry.path) || before.get(entry.path) !== entry.working);
+    if (!changed.length) return;
+    toast(`Claude changed ${waitingNames(changed)}.`, "info", {
+      label: "Review",
+      run: () => {
+        showClaude();
+        if (changed.length === 1) reviewClaudeChange(changed[0].path);
+      },
+    });
+  }
+
+  // Ask Claude in sight, for something Tom asked to see in it: the side panel
+  // unfolded, the panel's view on a phone. The message box isn't focused.
+  function showClaude() {
+    unfoldSide();
+    claudePanel.setOpen(true, { focus: false });
   }
 
   // ---- Reviewing Claude's changes ------------------------------------------------------
@@ -2576,6 +2622,7 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
   function renderClaudeReview() {
     const pending = claudePending();
     claudeReview.hidden = !pending.length;
+    renderViewbar();
     if (!pending.length) {
       claudeReview.replaceChildren();
       return;
@@ -2686,7 +2733,7 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
   // ends of the stage bar. Remembered for this tab only.
 
   const BAR_LABELS = {
-    top: { toggle: "topbar-toggle", open: "▴", closed: "▾", openTitle: "Hide the top bars", closedTitle: "Show the top bars" },
+    top: { toggle: "topbar-toggle", open: "Less ▴", closed: "More ▾", openTitle: "Hide the top bars", closedTitle: "Show the top bars: Drafts, Publish, the account, and the file's own bar" },
     panel: { toggle: "panel-toggle", open: "▾ Hide panel", closed: "▴ Show panel" },
     files: { toggle: "files-toggle", open: "‹", closed: "›", openTitle: "Hide the file list", closedTitle: "Show the file list" },
     side: { toggle: "side-toggle", open: "›", closed: "‹", openTitle: "Hide the side panel", closedTitle: "Show the side panel" },
@@ -2695,10 +2742,123 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
   // The side panel unfolded for something Tom asked to see in it (Ask Claude,
   // a quote for it): whether it was folded. Only Tom's own actions unfold it,
   // so a fold is kept over a reload with Ask Claude open.
+  const UNDER_THE_PAGE = window.matchMedia("(min-width: 761px) and (max-width: 1100px)");
+
   function unfoldSide() {
-    if ($("app").dataset.side !== "collapsed") return false;
+    // On a phone the panel is a view of its own: Tom's action shows it.
+    setPhoneView("panel");
+    // Under the page (761 to 1100 pixels, editor.css) it folds with the Hide
+    // panel bar, which hides Ask Claude and Notes with it.
+    const under = UNDER_THE_PAGE.matches && $("app").dataset.panel === "collapsed";
+    if (under) setCollapsed("panel", false);
+    if ($("app").dataset.side !== "collapsed") return under;
     setCollapsed("side", false);
     return true;
+  }
+
+  // ---- One view at a time (a phone) ------------------------------------------------------
+  // At 760 pixels and below (editor.css) the page has the whole screen, and
+  // the side panel's three (the selection panel, Ask Claude, Notes) open over
+  // it at full height, from the bar of views at the bottom. Which of the
+  // three has the side panel's place is the same state as on a wider screen;
+  // a phone adds only whether the page or the panel shows, so a window
+  // widened past 760 pixels shows the same panel beside or under the page.
+  // Remembered for this tab only. Only Tom's own actions change the view:
+  // Claude finishing never moves him (announceClaudeChanges()).
+
+  function readPhoneView() {
+    try {
+      return sessionStorage.getItem("siteEditor.phoneView") === "panel" ? "panel" : "page";
+    } catch {
+      return "page";
+    }
+  }
+
+  function setPhoneView(view) {
+    const app = $("app");
+    const changed = app.dataset.phoneView !== view;
+    app.dataset.phoneView = view;
+    try {
+      sessionStorage.setItem("siteEditor.phoneView", view);
+    } catch {
+      // A convenience only: the view stays as it is until the tab closes.
+    }
+    renderViewbar();
+    // The page kept its place behind the panel; its toolbar is placed again.
+    if (changed && view === "page") preview.refreshToolbar();
+  }
+
+  // What the selection's tab is called: the selected part's kind, as its
+  // panel's heading has it.
+  function selectionTabLabel() {
+    const entry = current();
+    const kind = selection && selection.kind;
+    if (!entry || entry.kind !== "page" || !entry.model || !kind) return "Selection";
+    if (kind === "block") return blockName(entry.model, selection.key) || "Selection";
+    return { link: "Link", image: "Image", locked: "Locked" }[kind] || "Selection";
+  }
+
+  function renderViewbar() {
+    const shown = $("app").dataset.phoneView !== "panel" ? "page" : claudePanel && claudePanel.isOpen ? "claude" : notesPanel && notesPanel.isOpen ? "notes" : "selection";
+    for (const view of ["page", "selection", "claude", "notes"]) $(`view-${view}`).setAttribute("aria-pressed", String(view === shown));
+    $("view-selection").textContent = selectionTabLabel();
+    // Claude's tab counts the files waiting for review, and says it is working.
+    const waiting = claudePending().length;
+    const count = $("view-claude-count");
+    count.hidden = !waiting;
+    count.textContent = waiting ? String(waiting) : "";
+    const tab = $("view-claude");
+    tab.dataset.working = String(claudeBusy);
+    tab.setAttribute("aria-label", `Claude${claudeBusy ? ", working" : ""}${waiting ? `, ${waiting} ${waiting === 1 ? "file" : "files"} to review` : ""}`);
+  }
+
+  function wireViewbar() {
+    $("view-page").onclick = () => setPhoneView("page");
+    $("view-selection").onclick = () => {
+      if (claudePanel) claudePanel.setOpen(false);
+      if (notesPanel) notesPanel.setOpen(false);
+      setPhoneView("panel");
+    };
+    // The view first, so a panel opens in sight (Notes measures its text boxes
+    // as it opens).
+    $("view-claude").onclick = () => {
+      setPhoneView("panel");
+      claudePanel.setOpen(true, { focus: false });
+    };
+    $("view-notes").onclick = () => {
+      setPhoneView("panel");
+      notesPanel.setOpen(true, { focus: false });
+    };
+    setPhoneView(readPhoneView());
+  }
+
+  // The on-screen keyboard resizes the layout (the viewport's
+  // interactive-widget=resizes-content in index.html), so a view ends at the
+  // keyboard's top. While it is up the bar of views hides (editor.css): the
+  // typing needs the row more. The keyboard is told from the window's height:
+  // well under the tallest seen at this width, with something to type into
+  // focused, in the editor or in the page's frame.
+  const KEYBOARD_MIN = 120;
+
+  function wireKeyboard() {
+    let width = window.innerWidth;
+    let tallest = window.innerHeight;
+    const typingInto = () => {
+      let active = document.activeElement;
+      if (active && active.tagName === "IFRAME") active = active.contentDocument ? active.contentDocument.activeElement : null;
+      if (!active) return false;
+      return active.isContentEditable || active.tagName === "TEXTAREA" || (active.tagName === "INPUT" && !["checkbox", "radio", "button", "file"].includes(active.type));
+    };
+    const update = () => {
+      if (window.innerWidth !== width) {
+        width = window.innerWidth;
+        tallest = window.innerHeight;
+      }
+      tallest = Math.max(tallest, window.innerHeight);
+      $("app").dataset.keyboard = tallest - window.innerHeight > KEYBOARD_MIN && typingInto() ? "up" : "down";
+    };
+    window.addEventListener("resize", update);
+    update();
   }
 
   // Ask Claude's width beside the page: dragged from its left edge, or moved
@@ -2809,11 +2969,14 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
     showClaudeWidth();
   }
 
+  // The top bars start folded: they fold only on a phone, where the page and
+  // the panel need the room more, and More unfolds them.
   function readCollapsed(bar) {
     try {
-      return sessionStorage.getItem(`siteEditor.collapsed.${bar}`) === "yes";
+      const kept = sessionStorage.getItem(`siteEditor.collapsed.${bar}`);
+      return kept === null ? bar === "top" : kept === "yes";
     } catch {
-      return false;
+      return bar === "top";
     }
   }
 
@@ -2865,7 +3028,11 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
               class: "file-link",
               "aria-current": entry.path === currentPath ? "page" : null,
               title: entry.path,
-              onClick: () => open(entry.path),
+              // On a phone, a file chosen from the list is shown: the page's view.
+              onClick: () => {
+                setPhoneView("page");
+                open(entry.path);
+              },
             },
             h("span", { class: "file-link-label" }, entry.label),
             badges,
@@ -2886,6 +3053,10 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
     if (!entry) return;
     $("stage-title").textContent = entry.label;
     $("stage-path").textContent = entry.path;
+    // On a phone the file's own bar is folded away with the top bars, and the
+    // button that opens the file list names the open file.
+    $("sidebar-toggle").textContent = entry.label;
+    $("sidebar-toggle").setAttribute("aria-label", `Pages: ${entry.label} is open`);
     const live = $("live-link");
     if (entry.kind === "page" && entry.model && entry.model.permalink) {
       live.hidden = false;
@@ -2902,6 +3073,8 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
     const panel = $("panel");
     const entry = current();
     panel.replaceChildren();
+    // The selection's tab (a phone) names what is selected.
+    renderViewbar();
     if (entry && entry.status === "gone") {
       panel.append(goneNotice(entry));
       return;
@@ -3262,6 +3435,8 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
   }
 
   async function goTo(path, key) {
+    // On a phone, where Tom asked to go is shown: the page's view.
+    setPhoneView("page");
     if (currentPath !== path) await open(path);
     const entry = current();
     if (!entry || entry.kind !== "page" || entry.status !== "ready" || !entry.model.nodeOf.has(key)) return;
@@ -3306,6 +3481,8 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
     entries.set(created.path, entry);
     persist(entry);
     renderFileList();
+    // On a phone the new file is shown, as one chosen from the list is.
+    setPhoneView("page");
     await open(created.path);
   }
 
@@ -3327,6 +3504,8 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
     $("new-post-button").onclick = () => newPost();
     wireClaude();
     wireNotes();
+    wireViewbar();
+    wireKeyboard();
     $("sidebar-toggle").onclick = () => {
       const sidebar = $("sidebar");
       const open = sidebar.dataset.open !== "true";

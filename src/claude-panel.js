@@ -859,12 +859,14 @@ export function createClaudePanel({ root, target, workspace, getClient, store, s
 
   // ---- Open and closed --------------------------------------------------------------
 
-  function setOpen(open) {
+  // `focus: false` leaves the message box alone: on a phone, focusing it
+  // brings the keyboard up over a conversation Tom may only want to read.
+  function setOpen(open, { focus = true } = {}) {
     if (open === isOpen) return;
     isOpen = open;
     root.hidden = !open;
     for (const listener of openListeners) listener(open);
-    if (open) input.focus();
+    if (open && focus) input.focus();
   }
 
   renderTray();

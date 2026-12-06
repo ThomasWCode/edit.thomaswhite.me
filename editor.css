@@ -1107,8 +1107,71 @@ textarea.claude-input {
   background: rgba(23, 56, 43, 0.35);
 }
 
+/* The bar of views (a phone only, below): the page, the selection panel, Ask
+   Claude and Notes, one at a time. */
+
+.viewbar {
+  display: none;
+  border-top: 1px solid var(--line);
+  background: var(--paper);
+}
+
+.viewbar-tab {
+  display: flex;
+  flex: 1 1 0;
+  align-items: center;
+  justify-content: center;
+  gap: 0.35rem;
+  min-width: 0;
+  min-height: 3rem;
+  padding: 0.25rem 0.4rem;
+  overflow: hidden;
+  border: 0;
+  border-top: 3px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 0.875rem;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.viewbar-tab[hidden],
+.viewbar-count[hidden] {
+  display: none;
+}
+
+.viewbar-tab[aria-pressed="true"] {
+  border-top-color: var(--forest);
+  background: var(--sage-light);
+  color: var(--ink);
+}
+
+.viewbar-tab:focus-visible {
+  box-shadow: inset var(--focus);
+}
+
+/* Files of Claude's waiting for review. */
+.viewbar-count {
+  min-width: 1.25rem;
+  padding: 0 0.3rem;
+  border-radius: 999px;
+  background: var(--forest);
+  color: var(--paper);
+  font-size: 0.6875rem;
+  font-weight: 700;
+  line-height: 1.25rem;
+  text-align: center;
+}
+
+.viewbar-tab[data-working="true"]::after {
+  content: "…";
+}
+
 /* Narrower screens: the panel moves under the page, with a bar that folds it
-   away, then the file list becomes a drawer and the top bars fold too. */
+   away; then, on a phone, the page and the panel show one at a time, the
+   file list becomes a drawer and the top bars fold. */
 
 @media (max-width: 1100px) {
   .workspace {
@@ -1127,10 +1190,6 @@ textarea.claude-input {
     grid-row: 3;
     max-height: 40dvh;
     border-left: 0;
-  }
-
-  .app[data-panel="collapsed"] .panel {
-    display: none;
   }
 
   .stage {
@@ -1192,15 +1251,69 @@ textarea.claude-input {
   }
 }
 
+/* The Hide panel bar folds the panel away where it sits under the page; on a
+   phone the panel is a view of its own instead. */
+@media (min-width: 761px) and (max-width: 1100px) {
+  .app[data-panel="collapsed"] .panel {
+    display: none;
+  }
+}
+
 @media (max-width: 760px) {
+  /* One view at a time ("One view at a time" in app.js): the page has the
+     whole screen, and the selection panel, Ask Claude or Notes opens over it
+     at full height, from the bar of views under them. Behind a panel the
+     page is hidden from sight and from touch, not removed: its frame keeps
+     its size, its scroll position and Tom's selection of words. */
+  .app {
+    grid-template-rows: auto minmax(0, 1fr) auto;
+  }
+
   .workspace {
     grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
   }
 
   .stage,
-  .panel-toggle,
   .panel {
     grid-column: 1;
+    grid-row: 1;
+  }
+
+  .panel,
+  .panel.claude-panel {
+    z-index: 2;
+    max-height: none;
+    padding: 0.75rem;
+  }
+
+  .panel-toggle,
+  .app[data-phone-view="page"] .panel {
+    display: none;
+  }
+
+  .app[data-phone-view="panel"] .stage {
+    visibility: hidden;
+  }
+
+  .viewbar {
+    display: flex;
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+
+  /* While the keyboard is up (wireKeyboard() in app.js) the typing has the
+     row; and no views before sign-in. */
+  .app[data-keyboard="up"] .viewbar,
+  .app:not([data-view="editor"]) .viewbar {
+    display: none;
+  }
+
+  /* The tabs do what the top bar's buttons and each panel's Hide do (Notes'
+     heading goes at the end of this file, after its own rule). */
+  #claude-button,
+  #notes-button,
+  .claude-head {
+    display: none;
   }
 
   .sidebar {
@@ -1219,9 +1332,25 @@ textarea.claude-input {
     transform: none;
   }
 
-  .sidebar-toggle,
   .bars-toggle {
     display: inline-flex;
+    flex: none;
+  }
+
+  /* The button that opens the file list names the open file (renderStageBar()
+     in app.js), cut short with an ellipsis where the row is full. */
+  .sidebar-toggle {
+    display: block;
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    font-weight: 800;
+    text-overflow: ellipsis;
+  }
+
+  .sidebar-toggle::before {
+    content: "☰ ";
+    font-weight: 400;
   }
 
   /* The file list is a drawer here. */
@@ -1230,8 +1359,8 @@ textarea.claude-input {
   }
 
   /* On a phone the page itself gets the room: no editor name, site link, file
-     path or width toggle, and a shorter panel. The top bar is Pages and the
-     fold toggle; the four actions; then the status line and the account, in
+     path or width toggle. Unfolded (More), the top bar is the open file and
+     the fold toggle; the actions; then the status line and the account, in
      the markup's order so Tab follows the rows. */
   .topbar {
     gap: 0.4rem;
@@ -1277,9 +1406,11 @@ textarea.claude-input {
     margin-left: auto;
   }
 
-  /* Folded: one row of Pages and the toggle, then Undo and Save (Drafts too
-     while it is on, so the mode is never out of sight). */
-  .app[data-top="collapsed"] :is(.topbar-status, .account, #publish-button, .draft-toggle[aria-pressed="false"], .stage-bar) {
+  /* Folded, as it starts: one row of the open file and the toggle, then Undo
+     and Save (Drafts too while it is on, so the mode is never out of sight),
+     and the status in one small line under them. The open file takes the
+     room the buttons leave, so a long name never wraps the row. */
+  .app[data-top="collapsed"] :is(.account, #publish-button, .draft-toggle[aria-pressed="false"], .stage-bar) {
     display: none;
   }
 
@@ -1288,7 +1419,8 @@ textarea.claude-input {
   }
 
   .app[data-top="collapsed"] .topbar-title {
-    flex: 1 1 auto;
+    flex: 1 1 0;
+    min-width: 0;
   }
 
   .app[data-top="collapsed"] .topbar .button {
@@ -1296,13 +1428,13 @@ textarea.claude-input {
     padding-left: 0.45rem;
   }
 
-  .stage-bar {
-    padding: 0.35rem 0.75rem;
+  .app[data-top="collapsed"] .topbar-status {
+    flex: 1 1 100%;
+    font-size: 0.75rem;
   }
 
-  .panel {
-    max-height: 32dvh;
-    padding: 0.75rem;
+  .stage-bar {
+    padding: 0.35rem 0.75rem;
   }
 }
 
@@ -1857,4 +1989,24 @@ textarea.text-input {
   min-width: 0;
   color: var(--muted);
   font-size: 0.8125rem;
+}
+
+/* On a phone, a toast and the mock panel sit above the bar of views, the
+   toast across the screen, and Notes' heading and Hide go as Ask Claude's do
+   (the tabs do their job). After the rules they override. */
+@media (max-width: 760px) {
+  .notes-head {
+    display: none;
+  }
+
+  .toast,
+  .dev-panel {
+    bottom: 4rem;
+  }
+
+  .toast {
+    right: 0.75rem;
+    left: 0.75rem;
+    max-width: none;
+  }
 }
