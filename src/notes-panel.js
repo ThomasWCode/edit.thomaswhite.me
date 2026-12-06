@@ -154,7 +154,7 @@ export function createNotesPanel({ root, notes, confirm }) {
       removed = { index, item: notes.items[index] };
       notes.remove(index);
     });
-    row.element = h("li", { class: "notes-item" }, row.done, row.text, row.remove);
+    row.element = h("li", { class: "notes-item" }, h("label", { class: "notes-tick" }, row.done), row.text, row.remove);
     return row;
   }
 
