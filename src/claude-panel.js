@@ -246,7 +246,14 @@ export function createClaudePanel({ root, target, workspace, getClient, store, s
   modelSelect.value = readSetting(storage, MODEL_KEY, modelIds, DEFAULT_MODEL);
   const effortSelect = h(
     "select",
-    { class: "text-input claude-select", "aria-label": "Effort", onChange: () => writeSetting(storage, EFFORT_KEY, effortSelect.value) },
+    {
+      class: "text-input claude-select",
+      "aria-label": "Effort",
+      onChange: () => {
+        writeSetting(storage, EFFORT_KEY, effortSelect.value);
+        renderSettingsLine();
+      },
+    },
     EFFORTS.map((effort) => h("option", { value: effort }, EFFORT_LABELS[effort])),
   );
   effortSelect.value = readSetting(storage, EFFORT_KEY, EFFORTS, DEFAULT_EFFORT);
@@ -266,6 +273,18 @@ export function createClaudePanel({ root, target, workspace, getClient, store, s
   const webSearchLabel = h("label", { class: "claude-setting claude-setting--check" }, webSearchBox, "Web");
 
   const total = h("p", { class: "claude-total", title: "An estimate from Anthropic's prices. The Claude Console has the exact figure." });
+  // Under the page (narrower screens, editor.css) the settings and the cost
+  // fold into this one line, the model, the effort and the cost, so the
+  // conversation gets the room; it opens them. Beside the page they always
+  // show, and the line doesn't.
+  const settingsLine = h("button", {
+    type: "button",
+    class: "button button--quiet button--small claude-settings-line",
+    "aria-expanded": "false",
+    "aria-controls": "claude-settings",
+    title: "The model, the effort, the web and this conversation's cost",
+    onClick: () => showSettings(root.dataset.settings !== "open"),
+  });
   const log = h("div", { class: "claude-log", role: "log", "aria-label": "Conversation with Claude" });
   const tray = h("ul", { class: "claude-quotes", "aria-label": "Quotes for your next message" });
   const input = h("textarea", {
@@ -319,14 +338,19 @@ export function createClaudePanel({ root, target, workspace, getClient, store, s
       h("h2", {}, "Ask Claude"),
       button("Hide", () => setOpen(false), { kind: "quiet", small: true, title: "Hide Ask Claude and show the selection panel" }),
     ),
+    settingsLine,
     h(
       "div",
-      { class: "claude-settings" },
-      h("label", { class: "claude-setting" }, "Model ", modelSelect),
-      h("label", { class: "claude-setting" }, "Effort ", effortSelect),
-      webSearchLabel,
+      { class: "claude-settings-body", id: "claude-settings" },
+      h(
+        "div",
+        { class: "claude-settings" },
+        h("label", { class: "claude-setting" }, "Model ", modelSelect),
+        h("label", { class: "claude-setting" }, "Effort ", effortSelect),
+        webSearchLabel,
+      ),
+      total,
     ),
-    total,
     review,
     log,
     closedNote,
@@ -455,6 +479,16 @@ export function createClaudePanel({ root, target, workspace, getClient, store, s
   function renderTotal() {
     const unpriced = conversation.unpriced ? ` (and ${conversation.unpriced} response${conversation.unpriced === 1 ? "" : "s"} from a model without a price here)` : "";
     total.textContent = `This conversation: ${formatDollars(conversation.dollars)}${unpriced}`;
+    renderSettingsLine();
+  }
+
+  function renderSettingsLine() {
+    settingsLine.textContent = `${modelLabel(modelSelect.value)} · ${EFFORT_LABELS[effortSelect.value]} · ${formatDollars(conversation.dollars)}`;
+  }
+
+  function showSettings(open) {
+    root.dataset.settings = open ? "open" : "closed";
+    settingsLine.setAttribute("aria-expanded", String(open));
   }
 
   function renderControls() {
@@ -757,6 +791,7 @@ export function createClaudePanel({ root, target, workspace, getClient, store, s
 
   function changeModel() {
     writeSetting(storage, MODEL_KEY, modelSelect.value);
+    renderSettingsLine();
     // The prompt cache is per model, so the next request reads the whole
     // conversation again at the new model's price.
     if (conversation.messages.length) note(`Now using ${modelLabel(modelSelect.value)}. Its first request reads the whole conversation again, at its price.`);
@@ -828,6 +863,8 @@ export function createClaudePanel({ root, target, workspace, getClient, store, s
 
   renderTray();
   renderControls();
+  renderSettingsLine();
+  showSettings(false);
   root.hidden = true;
 
   return {

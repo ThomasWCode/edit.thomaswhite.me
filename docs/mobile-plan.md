@@ -1,6 +1,6 @@
 # Plan: the editor on a phone
 
-Planned on 6 December 2026 with Tom. Nothing here is built yet: this is the plan only, and the build waits for Tom's go-ahead. Once built, `how-it-works.md` ("Narrow screens") describes the code and a "Status" section here records where the build departs from the plan.
+Planned on 6 December 2026 with Tom, who gave the go-ahead to build it the same day. `how-it-works.md` ("Narrow screens") describes the code as built, and "Status" at the end here records how far the build is and where it departs from the plan.
 
 ## Why
 
@@ -170,3 +170,13 @@ The editor is published from `main`, so a branch can't be opened at `edit.thomas
 That is the real browser, the real keyboard and the real address bar, against the fake GitHub and the mock Claude: no sign-in, no commit and no cost. Screenshots come back with `adb exec-out screencap -p`. Tom's rules for his phone hold: ask before driving the screen when he may be using it, and remove the reverse (`adb reverse --remove tcp:4174`) afterwards.
 
 After the last merge, one live check at `edit.thomaswhite.me` on the phone: a request to Claude (Haiku, a one-word change), its review, a rejection, so nothing is saved.
+
+## Status
+
+- **Stage 1, nothing clipped: built** (6 December 2026). Where it departs from the plan:
+  - **The viewport's `interactive-widget=resizes-content` moves to stage 2.** With the page and the panel still sharing the screen, a keyboard that resizes the layout would leave the page about 36 pixels while Tom types into it (424 pixels of layout, less 220 of top bars, 32 of the Hide bar and the panel's 136), where today the keyboard covers the panel instead and leaves the page 204. It belongs with the layout made for it.
+  - **Ask Claude's cap under the page is half the screen, not the panel's 40% or 32%.** With the settings folded, its fixed parts and a useful conversation need about 390 pixels at 360 by 780. The selection panel and Notes keep their caps.
+  - **The message box is two lines under the page.** It had shrunk to one before, squeezed by the column; left at its four it would have pushed the panel into scrolling.
+  - The band at 1000 by 800 wasn't measured before the fix; the new test passes there with it.
+- **Stage 2, one view at a time:** not built yet.
+- **Stage 3, fingers and dialogs:** not built yet.
