@@ -2742,10 +2742,16 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
   // The side panel unfolded for something Tom asked to see in it (Ask Claude,
   // a quote for it): whether it was folded. Only Tom's own actions unfold it,
   // so a fold is kept over a reload with Ask Claude open.
+  const UNDER_THE_PAGE = window.matchMedia("(min-width: 761px) and (max-width: 1100px)");
+
   function unfoldSide() {
     // On a phone the panel is a view of its own: Tom's action shows it.
     setPhoneView("panel");
-    if ($("app").dataset.side !== "collapsed") return false;
+    // Under the page (761 to 1100 pixels, editor.css) it folds with the Hide
+    // panel bar, which hides Ask Claude and Notes with it.
+    const under = UNDER_THE_PAGE.matches && $("app").dataset.panel === "collapsed";
+    if (under) setCollapsed("panel", false);
+    if ($("app").dataset.side !== "collapsed") return under;
     setCollapsed("side", false);
     return true;
   }
@@ -2813,13 +2819,15 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
       if (notesPanel) notesPanel.setOpen(false);
       setPhoneView("panel");
     };
+    // The view first, so a panel opens in sight (Notes measures its text boxes
+    // as it opens).
     $("view-claude").onclick = () => {
-      claudePanel.setOpen(true, { focus: false });
       setPhoneView("panel");
+      claudePanel.setOpen(true, { focus: false });
     };
     $("view-notes").onclick = () => {
-      notesPanel.setOpen(true, { focus: false });
       setPhoneView("panel");
+      notesPanel.setOpen(true, { focus: false });
     };
     setPhoneView(readPhoneView());
   }
@@ -3427,6 +3435,8 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
   }
 
   async function goTo(path, key) {
+    // On a phone, where Tom asked to go is shown: the page's view.
+    setPhoneView("page");
     if (currentPath !== path) await open(path);
     const entry = current();
     if (!entry || entry.kind !== "page" || entry.status !== "ready" || !entry.model.nodeOf.has(key)) return;
@@ -3471,6 +3481,8 @@ export function createApp({ target, client, user, onSignedOut, suggest = null, c
     entries.set(created.path, entry);
     persist(entry);
     renderFileList();
+    // On a phone the new file is shown, as one chosen from the list is.
+    setPhoneView("page");
     await open(created.path);
   }
 
