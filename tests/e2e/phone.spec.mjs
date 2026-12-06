@@ -22,11 +22,11 @@ async function routeClaude(page, anthropic, { until = null } = {}) {
 }
 
 // A Claude that changes one line of the homepage, so a change waits for review.
-const changingClaude = () =>
+const changingClaude = (line = "<p>Pick whatever sounds interesting.</p>") =>
   createFakeAnthropic({
     turns: [
       {
-        content: [{ type: "tool_use", id: "toolu_1", name: "str_replace_based_edit_tool", input: { command: "str_replace", path: "index.html", old_str: LINE, new_str: "<p>Pick whatever sounds interesting.</p>" } }],
+        content: [{ type: "tool_use", id: "toolu_1", name: "str_replace_based_edit_tool", input: { command: "str_replace", path: "index.html", old_str: LINE, new_str: line } }],
         stop_reason: "tool_use",
       },
       { content: [{ type: "text", text: "I changed one line of index.html." }], stop_reason: "end_turn" },
@@ -57,6 +57,30 @@ async function unreachable(page, locator) {
 }
 
 const controls = (panel) => panel.locator("button, select, input:not([type=file]), textarea, summary, a[href]");
+
+// The controls in sight that a finger would miss: under 44 pixels tall. A
+// tick box counts by the label around it, which is what gets pressed; a link
+// in a sentence isn't a control here, a link drawn as a button is.
+const tooSmall = (scope) =>
+  scope.locator("button, select, input:not([type=file]), textarea, summary, a.button").evaluateAll((elements) =>
+    elements.flatMap((element) => {
+      const pressed = element.matches("input[type=checkbox], input[type=radio]") ? element.closest("label") || element : element;
+      const box = pressed.getBoundingClientRect();
+      if (!box.width || !box.height || element.ownerDocument.defaultView.getComputedStyle(element).visibility === "hidden") return [];
+      const name = `${element.tagName.toLowerCase()} "${(element.getAttribute("aria-label") || element.textContent || "").trim().slice(0, 30)}"`;
+      return box.height < 43.5 ? [`${name} is ${Math.round(box.height)} pixels tall`] : [];
+    }),
+  );
+
+// A dialog as the whole screen: its title at the top, its actions at the bottom.
+async function fillsTheScreen(dialog) {
+  await expect(dialog).toBeVisible();
+  expect(await dialog.boundingBox()).toEqual({ x: 0, y: 0, ...PHONE });
+  expect((await dialog.locator(".dialog-header").boundingBox()).y).toBe(0);
+  const actions = await dialog.locator(".dialog-actions").boundingBox();
+  expect(actions.y + actions.height).toBeCloseTo(PHONE.height, 0);
+  expect(await dialog.evaluate((element) => element.ownerDocument.documentElement.scrollWidth)).toBe(PHONE.width);
+}
 
 // On a phone Ask Claude opens from the bar of views; under the page, from the top bar.
 for (const [name, viewport, opener] of [
@@ -366,6 +390,109 @@ test.describe("on a phone, one view at a time", () => {
     await page.setViewportSize({ width: PHONE.width, height: 440 });
     await expect(bar).toBeVisible();
     expect(await page.locator('meta[name="viewport"]').getAttribute("content")).toContain("interactive-widget=resizes-content");
+  });
+});
+
+test.describe("on a phone, for fingers", () => {
+  test.use({ viewport: PHONE, hasTouch: true });
+
+  test("every control in each view is at least 44 pixels tall", async ({ page }) => {
+    const notesFake = await createNotesFake();
+    const fake = await createFake({ others: [notesFake] });
+    const anthropic = changingClaude();
+    await openEditor(page, fake, { beforeLoad: (page) => routeClaude(page, anthropic) });
+    const app = page.locator("#app");
+
+    // The page's view: the top row and the bar of views, then everything More unfolds.
+    expect(await tooSmall(app)).toEqual([]);
+    await page.locator("#topbar-toggle").click();
+    await expect(page.locator(".stage-bar")).toBeVisible();
+    expect(await tooSmall(app)).toEqual([]);
+    await page.locator("#topbar-toggle").click();
+
+    // The Pages drawer's rows.
+    await page.locator("#sidebar-toggle").click();
+    const rows = page.locator("#page-list .file-link");
+    await expect(rows.first()).toBeInViewport();
+    expect(await rows.evaluateAll((links) => links.filter((link) => link.getBoundingClientRect().height < 43.5).length)).toBe(0);
+    await rows.filter({ hasText: "Home" }).first().click();
+
+    // A selected paragraph's toolbar, then its panel.
+    await frame(page).locator("p", { hasText: "Pick whatever sounds a bit interesting." }).click();
+    await expect(page.locator(".edit-toolbar")).toBeVisible();
+    expect(await tooSmall(app)).toEqual([]);
+    await page.locator("#view-selection").click();
+    await expect(page.locator("#panel")).toBeVisible();
+    expect(await tooSmall(app)).toEqual([]);
+
+    // Ask Claude with a change waiting and its settings open.
+    await page.locator("#view-claude").click();
+    await page.locator(".claude-input").fill("Make the last line of the intro shorter.");
+    await page.locator(".claude-actions button", { hasText: "Send" }).click();
+    await expect(page.locator(".claude-review h3")).toHaveText("Claude's changes (1 file)");
+    await page.locator(".claude-settings-line").click();
+    await expect(page.locator(".claude-total")).toBeVisible();
+    expect(await tooSmall(app)).toEqual([]);
+
+    // Notes, with a note to tick, reword and delete.
+    await page.locator("#view-notes").click();
+    await page.getByLabel("New note").fill("Check the footer's links");
+    await page.locator("#notes-panel").getByRole("button", { name: "Add" }).click();
+    await expect(page.locator(".notes-item")).toHaveCount(1);
+    expect(await tooSmall(app)).toEqual([]);
+    // The tick box is pressed by the label around it.
+    const tick = page.locator(".notes-tick");
+    const box = await tick.boundingBox();
+    await tick.click({ position: { x: 4, y: box.height - 4 } });
+    await expect(page.locator(".notes-done")).toBeChecked();
+  });
+
+  test("the review, Save and Publish are the whole screen, with their actions at the bottom, and a long changed line wraps", async ({ page }) => {
+    const fake = await createFake();
+    const anthropic = changingClaude("<p>Pick whatever sounds interesting, then pick another one after it, and then one more for luck.</p>");
+    await openEditor(page, fake, { beforeLoad: (page) => routeClaude(page, anthropic) });
+    await page.locator("#view-claude").click();
+    await page.locator(".claude-input").fill("Make the last line of the intro longer.");
+    await page.locator(".claude-actions button", { hasText: "Send" }).click();
+    await page.locator(".claude-review button", { hasText: "Review" }).click();
+
+    const review = page.locator("#review-dialog");
+    await fillsTheScreen(review);
+    expect(await tooSmall(review)).toEqual([]);
+    // The changed line is longer than the screen is wide: it wraps, and nothing scrolls sideways.
+    const added = review.locator(".hunk-row--add").first();
+    await expect(added).toContainText("one more for luck");
+    expect(await added.evaluate((row) => row.getBoundingClientRect().height / parseFloat(row.ownerDocument.defaultView.getComputedStyle(row).lineHeight))).toBeGreaterThan(1.5);
+    expect(await review.locator(".hunk").first().evaluate((hunk) => hunk.scrollWidth - hunk.clientWidth)).toBeLessThanOrEqual(1);
+    await review.locator(".dialog-actions button", { hasText: "Accept" }).click();
+    await expect(review).toBeHidden();
+
+    // Save, gone through.
+    await page.locator("#save-button").click();
+    const save = page.locator("#save-dialog");
+    await fillsTheScreen(save);
+    await save.locator(".hunks > summary").first().click();
+    expect(await tooSmall(save)).toEqual([]);
+    await save.locator(".dialog-actions .button--primary").click();
+    await expect(save).toBeHidden();
+    await expect(page.locator("#save-button")).toHaveText("Save");
+
+    // Publish, gone through to the merge.
+    await page.locator("#topbar-toggle").click();
+    await page.locator("#publish-button").click();
+    const publish = page.locator("#publish-dialog");
+    await fillsTheScreen(publish);
+    expect(await tooSmall(publish)).toEqual([]);
+    await publish.getByRole("button", { name: "Publish", exact: true }).click();
+    const merge = publish.getByRole("button", { name: "Merge", exact: true });
+    await expect(merge).toBeDisabled();
+    await fillsTheScreen(publish);
+    expect(await tooSmall(publish)).toEqual([]);
+    await publish.getByRole("button", { name: "Refresh", exact: true }).click();
+    await expect(merge).toBeEnabled();
+    await merge.click();
+    await expect(publish).toContainText("Merged.");
+    await fillsTheScreen(publish);
   });
 });
 

@@ -1581,6 +1581,12 @@ textarea.text-input {
   gap: 0.4rem;
 }
 
+/* The label around a note's tick box: on a touch screen, the place to press. */
+.notes-tick {
+  display: flex;
+  flex: none;
+}
+
 .notes-done {
   flex: none;
   width: 1rem;
@@ -2008,5 +2014,114 @@ textarea.text-input {
     right: 0.75rem;
     left: 0.75rem;
     max-width: none;
+  }
+
+  /* The mock's panel floats over the page only: over a panel's view it would
+     cover the controls at the bottom. */
+  .app[data-phone-view="panel"] ~ .dev-panel {
+    display: none;
+  }
+
+  /* A dialog is the whole screen: its title stays at the top and its actions
+     at the bottom, the body scrolling between them. With the keyboard up the
+     screen is what the keyboard leaves (the viewport's interactive-widget). */
+  .dialog,
+  .dialog--wide,
+  .dialog--narrow {
+    width: 100vw;
+    max-width: 100vw;
+    height: 100dvh;
+    max-height: 100dvh;
+    margin: 0;
+    border: 0;
+    border-radius: 0;
+  }
+
+  .dialog-inner {
+    height: 100%;
+    max-height: none;
+  }
+
+  .dialog-header {
+    border-bottom: 1px solid var(--line);
+    padding: 0.5rem 0.75rem 0.5rem 1rem;
+  }
+
+  .dialog-body {
+    flex: 1;
+    padding: 0.75rem 1rem 1rem;
+  }
+
+  .dialog-actions {
+    padding: 0.75rem 1rem calc(0.75rem + env(safe-area-inset-bottom));
+  }
+
+  /* A changed line wraps, so the change is read without scrolling sideways. */
+  .hunk-row {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  .markdown-editor {
+    padding: 0.75rem;
+  }
+}
+
+/* Fingers (docs/mobile-plan.md): where the main pointer is a touch screen,
+   everything pressed is at least 44 pixels tall. A mouse keeps the sizes
+   above. After the rules it overrides. */
+@media (pointer: coarse) {
+  .button,
+  .button--small,
+  .file-link,
+  .text-input,
+  .panel select,
+  .dialog select,
+  .edit-toolbar-button,
+  .notes-text {
+    min-height: 2.75rem;
+  }
+
+  .fold-toggle,
+  .dialog-close,
+  .notes-remove,
+  .edit-toolbar-button {
+    min-width: 2.75rem;
+  }
+
+  /* A summary keeps its marker, so its height is padding around one line. */
+  summary:not(.button) {
+    padding-block: calc((2.75rem - 1.5em) / 2);
+    line-height: 1.5;
+  }
+
+  /* A tick box is pressed by the label around it. */
+  .claude-setting--check,
+  .notes-tick {
+    min-height: 2.75rem;
+  }
+
+  .notes-tick {
+    align-items: center;
+    justify-content: center;
+    min-width: 2.75rem;
+  }
+
+  .claude-check,
+  .notes-done {
+    width: 1.35rem;
+    height: 1.35rem;
+  }
+
+  .notes-done {
+    margin: 0;
+  }
+
+  .notes-text {
+    padding-block: 0.65rem;
+  }
+
+  .notes-list {
+    gap: 0;
   }
 }

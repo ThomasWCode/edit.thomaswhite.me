@@ -124,7 +124,8 @@ export async function createMockSession({ target }) {
     };
     const panel = h(
       "details",
-      { class: "dev-panel", open: true },
+      // Closed on a phone, where open it would cover most of the page.
+      { class: "dev-panel", open: !window.matchMedia("(max-width: 760px)").matches },
       h("summary", {}, "Mock GitHub"),
       status,
       button("Bot commits a PNG to edits", async () => {
