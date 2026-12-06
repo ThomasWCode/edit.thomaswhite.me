@@ -77,6 +77,13 @@ for (const [name, viewport] of [
       await expect(line).toHaveAttribute("aria-expanded", "false");
       await expect(panel.locator(".claude-select").first()).toBeHidden();
       expect(await unreachable(page, controls(panel))).toEqual([]);
+      // The web, ticked before the conversation starts, is in the line too.
+      await line.click();
+      await panel.getByLabel("Web").check();
+      await expect(line).toHaveText("Opus 5.5 · Medium · Web · $0.0000");
+      await panel.getByLabel("Web").uncheck();
+      await expect(line).toHaveText("Opus 5.5 · Medium · $0.0000");
+      await line.click();
 
       await panel.locator(".claude-input").fill("Make the last line of the intro shorter.");
       await panel.locator(".claude-actions button", { hasText: "Send" }).click();
@@ -94,6 +101,8 @@ for (const [name, viewport] of [
       expect(await unreachable(page, controls(panel))).toEqual([]);
       await panel.getByLabel("Effort").selectOption("high");
       await expect(line).toHaveText("Opus 5.5 · High · $0.0016");
+      await panel.getByLabel("Model").selectOption({ label: "Sonnet 5.5" });
+      await expect(line).toHaveText("Sonnet 5.5 · High · $0.0016");
       await line.click();
       await expect(panel.locator(".claude-total")).toBeHidden();
 

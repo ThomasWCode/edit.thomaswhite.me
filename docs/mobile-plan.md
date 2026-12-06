@@ -177,6 +177,8 @@ After the last merge, one live check at `edit.thomaswhite.me` on the phone: a re
   - **The viewport's `interactive-widget=resizes-content` moves to stage 2.** With the page and the panel still sharing the screen, a keyboard that resizes the layout would leave the page about 36 pixels while Tom types into it (424 pixels of layout, less 220 of top bars, 32 of the Hide bar and the panel's 136), where today the keyboard covers the panel instead and leaves the page 204. It belongs with the layout made for it.
   - **Ask Claude's cap under the page is half the screen, not the panel's 40% or 32%.** With the settings folded, its fixed parts and a useful conversation need about 390 pixels at 360 by 780. The selection panel and Notes keep their caps.
   - **The message box is two lines under the page.** It had shrunk to one before, squeezed by the column; left at its four it would have pushed the panel into scrolling.
+  - **The fold is a button with `aria-expanded`, not a `details` element.** Beside the page the settings must always show, and a closed `details` hides its contents whatever the width; a button leaves showing and hiding to the stylesheet's own breakpoint.
+  - **The line names the web too** when it is on ("Opus 5.5 · Medium · Web · $0.0204"), and its cost carries a "+" when a response had no price here, as the full figure under it says in words.
   - The band at 1000 by 800 wasn't measured before the fix; the new test passes there with it.
 - **Stage 2, one view at a time:** not built yet.
 - **Stage 3, fingers and dialogs:** not built yet.

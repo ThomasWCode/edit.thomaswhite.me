@@ -267,6 +267,7 @@ export function createClaudePanel({ root, target, workspace, getClient, store, s
     onChange: () => {
       webSearchWanted = webSearchBox.checked;
       writeSetting(storage, WEB_SEARCH_KEY, webSearchWanted ? "on" : "off");
+      renderSettingsLine();
     },
   });
   webSearchBox.checked = webSearchWanted;
@@ -482,8 +483,11 @@ export function createClaudePanel({ root, target, workspace, getClient, store, s
     renderSettingsLine();
   }
 
+  // The cost carries a "+" when a response had no price here, so the line
+  // never reads lower than the full figure under it without saying so.
   function renderSettingsLine() {
-    settingsLine.textContent = `${modelLabel(modelSelect.value)} · ${EFFORT_LABELS[effortSelect.value]} · ${formatDollars(conversation.dollars)}`;
+    const web = webSearchBox.checked ? " · Web" : "";
+    settingsLine.textContent = `${modelLabel(modelSelect.value)} · ${EFFORT_LABELS[effortSelect.value]}${web} · ${formatDollars(conversation.dollars)}${conversation.unpriced ? "+" : ""}`;
   }
 
   function showSettings(open) {
@@ -509,6 +513,8 @@ export function createClaudePanel({ root, target, workspace, getClient, store, s
       ? `The web is ${webSearchBox.checked ? "on" : "off"} for this conversation: Claude's earlier thinking is tied to its tools, so New conversation changes it.`
       : `Let Claude search the web and read pages in this conversation: up to ${WEB_SEARCH_MAX_USES} searches a request, at $10 per 1,000 searches, plus what it reads as input.`;
     root.dataset.running = String(busy);
+    // The Web box follows the conversation once it has started.
+    renderSettingsLine();
   }
 
   function renderTray() {
