@@ -697,6 +697,31 @@ h3 {
   margin: 0;
 }
 
+/* The settings and the cost. Under the page they fold into one line that
+   opens them (the narrower screens' rules below); beside it they always show. */
+.claude-settings-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.claude-settings-line {
+  display: none;
+  justify-content: flex-start;
+  gap: 0.4rem;
+  width: 100%;
+  color: var(--muted);
+  text-align: left;
+}
+
+.claude-settings-line::before {
+  content: "▸";
+}
+
+.claude-settings-line[aria-expanded="true"]::before {
+  content: "▾";
+}
+
 .claude-settings {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -1125,6 +1150,37 @@ textarea.claude-input {
   /* Under the page, Ask Claude is as wide as the page. */
   .claude-resize {
     display: none;
+  }
+
+  /* And it is as tall as it needs to be, up to half the screen: its settings
+     fold into one line, the conversation takes the room that leaves, and
+     should its fixed parts still not fit (a short screen, a long list of
+     changes to review) the panel scrolls as a whole, so nothing is cut off
+     out of reach. */
+  .panel.claude-panel {
+    max-height: 50dvh;
+    overflow-y: auto;
+  }
+
+  .claude-settings-line {
+    display: flex;
+  }
+
+  .claude-panel[data-settings="closed"] .claude-settings-body {
+    display: none;
+  }
+
+  .claude-log {
+    flex: 1 1 auto;
+  }
+
+  .claude-panel > :not(.claude-log) {
+    flex-shrink: 0;
+  }
+
+  /* Two lines of a message, not the four it has beside the page. */
+  textarea.claude-input {
+    height: 4rem;
   }
 
   .app[data-files="collapsed"] .workspace {

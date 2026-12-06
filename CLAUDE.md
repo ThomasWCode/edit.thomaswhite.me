@@ -9,7 +9,7 @@ Every Claude session in this repository reads this file: the reviewer GitHub Act
 - `AGENTS.md`: the layout, the rules and how a change is verified.
 - `docs/how-it-works.md`: how each part works now, naming its code. A change in behaviour updates it in the same pull request.
 - `docs/setup.md`: everything outside the code (the GitHub App, Cloudflare, the secrets, the live checks).
-- `docs/plan.md`: the decisions taken with Tom and where the build departs from them. `docs/ask-claude-plan.md`: the plan for Ask Claude, built in stages. `docs/ask-claude-github-plan.md`: the plan for its GitHub tool and web fetch.
+- `docs/plan.md`: the decisions taken with Tom and where the build departs from them. `docs/ask-claude-plan.md`: the plan for Ask Claude, built in stages. `docs/ask-claude-github-plan.md`: the plan for its GitHub tool and web fetch. `docs/mobile-plan.md`: the plan for the editor on a phone, built in stages.
 
 ## What matters most here
 
