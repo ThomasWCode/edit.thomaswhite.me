@@ -2,18 +2,20 @@
 // desktop (docs/mobile-plan.md): nothing is cut off out of reach.
 import { expect, test } from "@playwright/test";
 import { createFakeAnthropic } from "../../dev/fake-anthropic.js";
-import { createFake, frame, openEditor } from "./support.mjs";
+import { createFake, createNotesFake, frame, frameReady, openEditor } from "./support.mjs";
 
 const WORKER = "https://site-editor-auth.thomaswhite.workers.dev";
 const LINE = "<p>Pick whatever sounds a bit interesting.</p>";
 const PHONE = { width: 360, height: 780 };
 const UNDER = { width: 1000, height: 800 };
 
-async function routeClaude(page, anthropic) {
+// `until`: a promise Claude's answers wait for, so a test can act while it works.
+async function routeClaude(page, anthropic, { until = null } = {}) {
   await page.route(`${WORKER}/claude/**`, async (route) => {
     const request = route.request();
     const cors = { "Access-Control-Allow-Origin": request.headers().origin || "*", "Access-Control-Allow-Headers": "*", "Access-Control-Allow-Methods": "POST, DELETE, OPTIONS" };
     if (request.method() === "OPTIONS") return route.fulfill({ status: 204, headers: cors });
+    await until;
     const response = await anthropic.fetch(request.url(), { method: request.method(), headers: request.headers(), body: request.postDataBuffer() ?? undefined });
     return route.fulfill({ status: response.status, headers: { ...Object.fromEntries(response.headers), ...cors }, body: await response.text() });
   });
@@ -56,9 +58,10 @@ async function unreachable(page, locator) {
 
 const controls = (panel) => panel.locator("button, select, input:not([type=file]), textarea, summary, a[href]");
 
-for (const [name, viewport] of [
-  ["on a phone", PHONE],
-  ["under the page on a narrower screen", UNDER],
+// On a phone Ask Claude opens from the bar of views; under the page, from the top bar.
+for (const [name, viewport, opener] of [
+  ["on a phone", PHONE, "#view-claude"],
+  ["under the page on a narrower screen", UNDER, "#claude-button"],
 ]) {
   test.describe(name, () => {
     test.use({ viewport, hasTouch: true });
@@ -68,7 +71,7 @@ for (const [name, viewport] of [
       const anthropic = changingClaude();
       await openEditor(page, fake, { beforeLoad: (page) => routeClaude(page, anthropic) });
       const panel = page.locator("#claude-panel");
-      await page.locator("#claude-button").click();
+      await page.locator(opener).click();
       await expect(panel).toBeVisible();
 
       // The settings are one line, the model, the effort and the cost.
@@ -110,10 +113,212 @@ for (const [name, viewport] of [
       await panel.locator(".claude-review button", { hasText: "Review" }).click();
       await expect(page.locator("#review-dialog")).toBeVisible();
       await page.locator("#review-dialog .dialog-actions button", { hasText: "Accept" }).click();
-      await expect(frame(page).locator("p", { hasText: "Pick whatever sounds interesting." })).toBeVisible();
+      // In the page, which on a phone is behind the panel.
+      await expect(frame(page).locator("p", { hasText: "Pick whatever sounds interesting." })).toHaveCount(1);
     });
   });
 }
+
+test.describe("on a phone, one view at a time", () => {
+  test.use({ viewport: PHONE, hasTouch: true });
+
+  const height = async (locator) => (await locator.boundingBox()).height;
+  const pressed = (page) => page.locator(".viewbar-tab[aria-pressed=true]");
+
+  test("the page has the whole screen, each tab opens its panel at full height over it, and a tapped paragraph stays on the page and names its tab", async ({ page }) => {
+    const notesFake = await createNotesFake();
+    const fake = await createFake({ others: [notesFake] });
+    await openEditor(page, fake);
+    const bar = await height(page.locator("#viewbar"));
+    const top = await height(page.locator(".topbar"));
+    const room = PHONE.height - bar - top;
+
+    // The page's view: no panel, and the frame takes what the two bars leave.
+    await expect(pressed(page)).toHaveText("Page");
+    for (const panel of ["#panel", "#claude-panel", "#notes-panel", "#panel-toggle", "#claude-button", "#notes-button"]) await expect(page.locator(panel)).toBeHidden();
+    expect(await height(page.locator("#page-frame"))).toBeCloseTo(room, 0);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(PHONE.width);
+
+    // A tapped paragraph is ready to type in, the page still in view; its tab names it.
+    const line = frame(page).locator("p", { hasText: "Pick whatever sounds a bit interesting." });
+    await line.click();
+    await expect(line).toHaveAttribute("contenteditable", "true");
+    await expect(page.locator("#view-selection")).toHaveText("Paragraph");
+    await expect(pressed(page)).toHaveText("Page");
+    await expect(page.locator("#panel")).toBeHidden();
+
+    // Its tab opens the selection panel, as tall as the page was; the page is out of sight and of touch.
+    await page.locator("#view-selection").click();
+    await expect(pressed(page)).toHaveText("Paragraph");
+    await expect(page.locator("#panel h2").first()).toHaveText("Paragraph");
+    expect(await height(page.locator("#panel"))).toBeCloseTo(room, 0);
+    await expect(page.locator("#page-frame")).toBeHidden();
+
+    // Ask Claude, without the keyboard: the message box isn't focused.
+    await page.locator("#view-claude").click();
+    await expect(pressed(page)).toHaveId("view-claude");
+    await expect(page.locator("#panel")).toBeHidden();
+    expect(await height(page.locator("#claude-panel"))).toBeCloseTo(room, 0);
+    await expect(page.locator(".claude-input")).not.toBeFocused();
+    await expect(page.locator(".claude-head")).toBeHidden();
+    expect(await unreachable(page, controls(page.locator("#claude-panel")))).toEqual([]);
+
+    // Notes.
+    await page.locator("#view-notes").click();
+    await expect(pressed(page)).toHaveText("Notes");
+    await expect(page.locator("#claude-panel")).toBeHidden();
+    expect(await height(page.locator("#notes-panel"))).toBeCloseTo(room, 0);
+    await expect(page.getByLabel("New note")).not.toBeFocused();
+    await expect(page.locator(".notes-head")).toBeHidden();
+    expect(await unreachable(page, controls(page.locator("#notes-panel")))).toEqual([]);
+
+    // The view is kept over a reload, and the page comes back as it was left.
+    await page.reload();
+    await frameReady(page);
+    await expect(pressed(page)).toHaveText("Notes");
+    await expect(page.locator("#notes-panel")).toBeVisible();
+    await page.locator("#view-page").click();
+    await expect(page.locator("#notes-panel")).toBeHidden();
+    await expect(page.locator("#page-frame")).toBeVisible();
+
+    // A window widened past a phone's shows the same panel beside the page.
+    await page.locator("#view-notes").click();
+    await page.setViewportSize({ width: 1200, height: 800 });
+    await expect(page.locator("#viewbar")).toBeHidden();
+    await expect(page.locator("#notes-panel")).toBeVisible();
+    await expect(page.locator("#page-frame")).toBeVisible();
+    await expect(page.locator("#notes-button")).toHaveAttribute("aria-pressed", "true");
+  });
+
+  test("the top bar is one row of the open file, More, Undo and Save; More unfolds the rest; a file from the list shows in the page's view", async ({ page }) => {
+    const fake = await createFake();
+    await openEditor(page, fake);
+    const more = page.locator("#topbar-toggle");
+    await expect(more).toHaveAttribute("aria-expanded", "false");
+    await expect(more).toHaveText("More ▾");
+    await expect(page.locator("#sidebar-toggle")).toHaveText("Home");
+    await expect(page.locator("#status-line")).toBeVisible();
+    for (const hidden of ["#draft-mode-button", "#publish-button", "#account", ".stage-bar"]) await expect(page.locator(hidden)).toBeHidden();
+    // One row: the four share a line.
+    const tops = await page.locator("#sidebar-toggle, #topbar-toggle, #undo-button, #save-button").evaluateAll((buttons) => buttons.map((button) => Math.round(button.getBoundingClientRect().top + button.getBoundingClientRect().height / 2)));
+    expect(new Set(tops).size).toBe(1);
+
+    await more.click();
+    await expect(more).toHaveText("Less ▴");
+    for (const shown of ["#draft-mode-button", "#publish-button", "#account", "#live-link", "#discard-button"]) await expect(page.locator(shown)).toBeVisible();
+    expect(await unreachable(page, page.locator(".topbar button, .topbar summary, .stage-bar button, .stage-bar a[href]"))).toEqual([]);
+    // Drafts on stays in sight once folded again.
+    await page.locator("#draft-mode-button").click();
+    await more.click();
+    await expect(page.locator("#draft-mode-button")).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(PHONE.width);
+
+    // From a panel's view, a file chosen from the list shows: the page's view, under its name.
+    await page.locator("#view-selection").click();
+    await page.locator("#sidebar-toggle").click();
+    await page.locator("#page-list .file-link", { hasText: "Physics" }).first().click();
+    await expect(page.locator("#sidebar-toggle")).toHaveText("Physics & Ideas");
+    await expect(pressed(page)).toHaveText("Page");
+    await expect(page.locator("#sidebar")).not.toBeInViewport();
+  });
+
+  test("Claude finishing never moves Tom: its tab counts the change and a toast leads to the review, two taps from the page", async ({ page }) => {
+    const fake = await createFake();
+    const anthropic = changingClaude();
+    // Claude answers only once Tom is back on the page.
+    let onThePage;
+    const until = new Promise((resolve) => {
+      onThePage = resolve;
+    });
+    await openEditor(page, fake, { beforeLoad: (page) => routeClaude(page, anthropic, { until }) });
+    await page.locator("#view-claude").click();
+    await page.locator(".claude-input").fill("Make the last line of the intro shorter.");
+    await page.locator(".claude-actions button", { hasText: "Send" }).click();
+    // Tom goes back to the page while Claude works.
+    await page.locator("#view-page").click();
+    await expect(page.locator("#view-claude")).toHaveAttribute("aria-label", "Claude, working");
+    onThePage();
+    await expect(frame(page).locator("p", { hasText: "Pick whatever sounds interesting." })).toBeVisible();
+    await expect(pressed(page)).toHaveText("Page");
+    await expect(page.locator("#view-claude-count")).toHaveText("1");
+    await expect(page.locator("#view-claude")).toHaveAttribute("aria-label", "Claude, 1 file to review");
+    const toast = page.locator("#toast");
+    await expect(toast).toContainText("Claude changed Home.");
+    await toast.getByRole("button", { name: "Review" }).click();
+    await expect(page.locator("#review-dialog")).toBeVisible();
+    await expect(page.locator("#review-dialog .dialog-title")).toHaveText("Claude's change to Home");
+    await page.locator("#review-dialog .dialog-actions button", { hasText: "Close" }).click();
+    // The toast's Review left him in Ask Claude, the change's box above the conversation.
+    await expect(pressed(page)).toHaveId("view-claude");
+    await expect(page.locator(".claude-review")).toBeInViewport();
+
+    // Without the toast: the tab, then Review.
+    await page.locator("#view-page").click();
+    await page.locator("#view-claude").click();
+    await page.locator(".claude-review button", { hasText: "Review" }).click();
+    await page.locator("#review-dialog .dialog-actions button", { hasText: "Accept" }).click();
+    await expect(page.locator("#view-claude-count")).toBeHidden();
+    await expect(page.locator("#view-claude")).toHaveAttribute("aria-label", "Claude");
+  });
+
+  test("words selected in the page are still there to quote from Ask Claude, and the page keeps its place behind it", async ({ page }) => {
+    const fake = await createFake();
+    await openEditor(page, fake);
+    const line = frame(page).locator("p", { hasText: "Pick whatever sounds a bit interesting." });
+    await line.scrollIntoViewIfNeeded();
+    await line.click();
+    await line.evaluate((element) => {
+      const walker = element.ownerDocument.createTreeWalker(element, element.ownerDocument.defaultView.NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        const at = node.data.indexOf("whatever sounds");
+        if (at === -1) continue;
+        element.ownerDocument.getSelection().setBaseAndExtent(node, at, node, at + "whatever sounds".length);
+        return;
+      }
+    });
+    const scrolled = () => page.locator("#page-frame").evaluate((iframe) => iframe.contentWindow.scrollY);
+    const before = await scrolled();
+    expect(before).toBeGreaterThan(0);
+
+    await page.locator("#view-claude").click();
+    await page.locator(".claude-actions button", { hasText: "Quote selection" }).click();
+    await expect(page.locator(".claude-quote-chip")).toHaveCount(1);
+    await expect(page.locator(".claude-quote-chip")).toContainText("“whatever sounds”");
+
+    await page.locator("#view-page").click();
+    expect(await scrolled()).toBe(before);
+    // The block's toolbar is back over it, inside the screen.
+    const toolbar = page.locator(".edit-toolbar");
+    await expect(toolbar).toBeVisible();
+    const box = await toolbar.boundingBox();
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(PHONE.width);
+    // Its Quote, with Ask Claude open behind the page, shows the panel with the quote.
+    await toolbar.locator(".edit-toolbar-button", { hasText: "Quote" }).click();
+    await expect(pressed(page)).toHaveId("view-claude");
+    await expect(page.locator(".claude-quote-chip")).toHaveCount(2);
+  });
+
+  test("while the keyboard is up the bar of views hides, and comes back with it down", async ({ page }) => {
+    const fake = await createFake();
+    await openEditor(page, fake);
+    await page.locator("#view-claude").click();
+    const bar = page.locator("#viewbar");
+    await expect(bar).toBeVisible();
+    // The keyboard resizes the layout (the viewport's interactive-widget): a shorter window, with the message box focused.
+    await page.locator(".claude-input").focus();
+    await page.setViewportSize({ width: PHONE.width, height: 440 });
+    await expect(bar).toBeHidden();
+    expect(await unreachable(page, controls(page.locator("#claude-panel")))).toEqual([]);
+    await page.setViewportSize(PHONE);
+    await expect(bar).toBeVisible();
+    // A shorter window with nothing to type into is no keyboard.
+    await page.locator("#view-page").click();
+    await page.setViewportSize({ width: PHONE.width, height: 440 });
+    await expect(bar).toBeVisible();
+    expect(await page.locator('meta[name="viewport"]').getAttribute("content")).toContain("interactive-widget=resizes-content");
+  });
+});
 
 test("beside the page, Ask Claude's settings always show and there is no line to fold them", async ({ page }) => {
   const fake = await createFake();

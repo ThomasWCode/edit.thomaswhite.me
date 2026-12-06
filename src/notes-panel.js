@@ -206,14 +206,16 @@ export function createNotesPanel({ root, notes, confirm }) {
   notes.onChange(render);
   render();
 
-  function setOpen(open) {
+  // `focus: false` leaves the new note's box alone: on a phone, focusing it
+  // brings the keyboard up over the notes.
+  function setOpen(open, { focus = true } = {}) {
     if (open === isOpen) return;
     isOpen = open;
     root.hidden = !open;
     for (const listener of openListeners) listener(open);
     if (open) {
       for (const text of list.querySelectorAll(".notes-text")) fitHeight(text);
-      input.focus();
+      if (focus) input.focus();
     }
   }
 

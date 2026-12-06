@@ -506,12 +506,21 @@ test("unsaved edits survive a reload, and the phone preview is 390 pixels wide",
   expect(Math.round((await page.locator("#page-frame").boundingBox()).width)).toBeLessThanOrEqual(390);
 });
 
-test("on a phone, Drafts on never widens the page, and the top bars and the panel fold away", async ({ page }) => {
+test("on a phone, Drafts on never widens the page, and the top bars fold away behind More", async ({ page }) => {
   const fake = await createFake();
   await page.setViewportSize({ width: 390, height: 844 });
   await openEditor(page, fake);
   const pageWidth = () => page.evaluate(() => document.documentElement.scrollWidth);
   expect(await pageWidth()).toBe(390);
+  // The top bars start folded, the page with the room; More unfolds them.
+  const frameHeight = async () => (await page.locator("#page-frame").boundingBox()).height;
+  const before = await frameHeight();
+  await expect(page.locator("#topbar-toggle")).toHaveAttribute("aria-expanded", "false");
+  await expect(page.locator(".stage-bar")).toBeHidden();
+  await page.locator("#topbar-toggle").click();
+  await expect(page.locator("#topbar-toggle")).toHaveAttribute("aria-expanded", "true");
+  await expect(page.locator(".stage-bar")).toBeVisible();
+  expect(await frameHeight()).toBeLessThan(before - 60);
   // Tab must follow the rows: each control in the markup's order sits further
   // along its row, or on a lower one.
   const tabFollowsRows = () =>
@@ -532,27 +541,27 @@ test("on a phone, Drafts on never widens the page, and the top bars and the pane
   await frame(page).locator("p", { hasText: "Pick whatever sounds a bit interesting." }).click();
   expect(await pageWidth()).toBe(390);
 
-  const frameHeight = async () => (await page.locator("#page-frame").boundingBox()).height;
-  const before = await frameHeight();
+  // Folded again: one row and the status under it, Drafts still in sight while on.
   await page.locator("#topbar-toggle").click();
   await expect(page.locator("#topbar-toggle")).toHaveAttribute("aria-expanded", "false");
-  await expect(page.locator("#status-line")).toBeHidden();
+  await expect(page.locator("#status-line")).toBeVisible();
   await expect(page.locator(".stage-bar")).toBeHidden();
   await expect(page.locator("#save-button")).toBeVisible();
   await expect(page.locator("#draft-mode-button")).toBeVisible();
+  await expect(page.locator("#publish-button")).toBeHidden();
   expect(await tabFollowsRows()).toBe(true);
-  await page.getByRole("button", { name: "Hide panel" }).click();
-  await expect(page.locator("#panel")).toBeHidden();
-  expect(await frameHeight()).toBeGreaterThan(before * 1.5);
+  expect(await frameHeight()).toBe(before);
   expect(await pageWidth()).toBe(390);
 
+  // An unfolded top bar is kept over a reload, as a folded one is.
+  await page.locator("#topbar-toggle").click();
   await page.reload();
   await frameReady(page);
-  await expect(page.locator("#panel")).toBeHidden();
-  await expect(page.locator(".stage-bar")).toBeHidden();
-  await page.getByRole("button", { name: "Show panel" }).click();
+  await expect(page.locator(".stage-bar")).toBeVisible();
   await page.locator("#topbar-toggle").click();
-  await expect(page.locator("#panel")).toBeVisible();
+  await page.reload();
+  await frameReady(page);
+  await expect(page.locator(".stage-bar")).toBeHidden();
   await expect(page.locator("#status-line")).toBeVisible();
 });
 
