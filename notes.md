@@ -1,3 +1,3 @@
 # Notes
 
-- [ ] remove Volunteering, the online kind
+- [x] remove Volunteering, the online kind
