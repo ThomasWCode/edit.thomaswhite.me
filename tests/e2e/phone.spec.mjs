@@ -246,6 +246,55 @@ test.describe("on a phone, one view at a time", () => {
     await expect(page.locator("#sidebar")).not.toBeInViewport();
   });
 
+  test("what Tom asks to go to is shown in the page's view: a draft from the panel's list, and a new post source", async ({ page }) => {
+    const notesFake = await createNotesFake();
+    const fake = await createFake({ others: [notesFake] });
+    await openEditor(page, fake);
+    await frame(page).locator("p", { hasText: "Pick whatever sounds a bit interesting." }).click();
+    await page.locator("#view-selection").click();
+    await page.locator("#panel").getByRole("button", { name: "Make this a draft" }).click();
+    await page.locator("#panel .draft-go").first().click();
+    await expect(pressed(page)).toHaveText("Page");
+    await expect(page.locator("#page-frame")).toBeVisible();
+
+    await page.locator("#view-notes").click();
+    await page.locator("#sidebar-toggle").click();
+    await page.locator("#new-post-button").click();
+    await page.locator("#confirm-dialog").getByLabel("Post title").fill("A post from the phone");
+    await page.locator("#confirm-dialog").getByRole("button", { name: "Create" }).click();
+    await expect(pressed(page)).toHaveText("Page");
+    await expect(page.locator("#markdown-editor")).toBeVisible();
+  });
+
+  test("a note longer than a line is as tall as its text when Notes opens from the page, where the editor sizes it itself", async ({ page }) => {
+    const notesFake = await createNotesFake();
+    const fake = await createFake({ others: [notesFake] });
+    // A browser without field-sizing, where the Notes panel measures each text box.
+    await page.addInitScript(() => {
+      const css = globalThis.CSS;
+      const supports = css.supports.bind(css);
+      css.supports = (...query) => (query[0] === "field-sizing" ? false : supports(...query));
+    });
+    await openEditor(page, fake);
+    await page.locator("#view-notes").click();
+    await page.getByLabel("New note").fill("Look again at the footer's links on every page of the site, the old ones most of all");
+    await page.locator("#notes-panel").getByRole("button", { name: "Add" }).click();
+    const note = page.locator(".notes-text");
+    const fits = async () => {
+      await expect.poll(() => note.evaluate((text) => text.scrollHeight - text.clientHeight)).toBeLessThanOrEqual(1);
+      expect((await note.boundingBox()).height).toBeGreaterThan(40);
+    };
+    await fits();
+    // Notes is still open behind the page: over a reload its text is drawn out of sight.
+    await page.locator("#view-page").click();
+    await page.reload();
+    await frameReady(page);
+    await expect(pressed(page)).toHaveText("Page");
+    await page.locator("#view-notes").click();
+    await expect(note).toBeVisible();
+    await fits();
+  });
+
   test("Claude finishing never moves Tom: its tab counts the change and a toast leads to the review, two taps from the page", async ({ page }) => {
     const fake = await createFake();
     const anthropic = changingClaude();
@@ -444,6 +493,31 @@ test.describe("on a phone, for fingers", () => {
     await merge.click();
     await expect(publish).toContainText("Merged.");
     await fillsTheScreen(publish);
+  });
+});
+
+test.describe("under the page on a narrower screen", () => {
+  test.use({ viewport: UNDER, hasTouch: true });
+
+  test("the toast's Review shows Ask Claude again when the panel was hidden while Claude worked", async ({ page }) => {
+    const fake = await createFake();
+    const anthropic = changingClaude();
+    let hidden;
+    const until = new Promise((resolve) => {
+      hidden = resolve;
+    });
+    await openEditor(page, fake, { beforeLoad: (page) => routeClaude(page, anthropic, { until }) });
+    await page.locator("#claude-button").click();
+    await page.locator(".claude-input").fill("Make the last line of the intro shorter.");
+    await page.locator(".claude-actions button", { hasText: "Send" }).click();
+    await page.getByRole("button", { name: "Hide panel" }).click();
+    await expect(page.locator("#claude-panel")).toBeHidden();
+    hidden();
+    await page.locator("#toast").getByRole("button", { name: "Review" }).click();
+    await page.locator("#review-dialog .dialog-actions button", { hasText: "Close" }).click();
+    await expect(page.locator("#claude-panel")).toBeVisible();
+    await expect(page.locator(".claude-review")).toBeInViewport();
+    await expect(page.getByRole("button", { name: "Hide panel" })).toHaveAttribute("aria-expanded", "true");
   });
 });
 

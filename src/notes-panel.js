@@ -89,12 +89,26 @@ export function createNotesPanel({ root, notes, confirm }) {
   }
 
   // Where CSS can't size a text box to its content (field-sizing), its
-  // height follows its text; a hidden one is sized when the panel opens.
+  // height follows its text. One out of sight has nothing to measure (the
+  // panel closed, folded away, or behind the page on a phone): it is sized
+  // when the panel shows, and again when the panel's width changes how its
+  // text wraps.
   const sizedByCss = Boolean(globalThis.CSS && globalThis.CSS.supports("field-sizing", "content"));
   function fitHeight(text) {
-    if (sizedByCss || !text.isConnected || root.hidden) return;
+    if (sizedByCss || !text.isConnected || !root.offsetWidth) return;
     text.style.height = "auto";
     text.style.height = `${text.scrollHeight + text.offsetHeight - text.clientHeight}px`;
+  }
+  if (!sizedByCss && globalThis.ResizeObserver) {
+    let width = 0;
+    new ResizeObserver(() => {
+      if (root.offsetWidth === width) return;
+      width = root.offsetWidth;
+      // After this round of observations, so the new heights aren't one.
+      requestAnimationFrame(() => {
+        for (const text of list.querySelectorAll(".notes-text")) fitHeight(text);
+      });
+    }).observe(root);
   }
 
   // One row per note, kept from one drawing to the next and updated in place,
