@@ -192,4 +192,9 @@ After the last merge, one live check at `edit.thomaswhite.me` on the phone: a re
     - Notes still showed its heading and Hide (its own rule came later in the stylesheet than the phone's): fixed, and now in the test.
     - The mock's panel, even folded, sits over Ask Claude's row of buttons; stage 3 moves it.
     - The review's diff scrolls sideways and its dialog floats, as stage 3 expects to change.
-- **Stage 3, fingers and dialogs:** not built yet.
+- **Stage 3, fingers and dialogs: built** (6 December 2026). Where it departs from the plan:
+  - **The mock's panel shows only in the page's view**, as well as starting closed. Above the bottom bar it still sat over Ask Claude's buttons (seen on the phone in stage 2), closed or not; over the page it covers nothing that is pressed.
+  - **A note's tick box is pressed by a `label` around it**, a small change to `notes-panel.js` the plan's list of files didn't have. A native tick box can't be given padding, and one drawn 44 pixels square would be out of scale; the label is the 44 pixels, the box inside it a little larger than before.
+  - **A `summary` is sized by padding around its line**, not a minimum height, so its marker stays on the line's first row.
+  - **The 44 pixels follow the pointer, not the width**, as planned: a touch laptop or a tablet beside the page gets them too, and a narrow window with a mouse doesn't.
+  - Dialogs keep one row of actions, wrapped where they don't fit; none needed a second layout.
